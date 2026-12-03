@@ -27,6 +27,9 @@ pub struct Message {
 pub struct Group {
     pub key: String,
     pub messages: Vec<Message>,
+    /// The store's reset count when the group was read; a reply to a group read before a
+    /// `reset_since` is dropped instead of saved.
+    pub generation: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -75,6 +78,15 @@ pub struct Collected {
     /// New notifications that repeat a stored message (same text from another app or a
     /// second browser notification); stored once, never analyzed.
     pub duplicates: usize,
+}
+
+/// What `reset_since` removed and kept.
+#[derive(Debug, Default, PartialEq)]
+pub struct Reset {
+    pub tasks_deleted: usize,
+    pub messages_deleted: usize,
+    /// Messages kept, marked unanalyzed (repeats excluded).
+    pub to_analyze: usize,
 }
 
 /// What saving one thread's reply changed.
@@ -302,8 +314,9 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             let t = now();
+            let since = int_setting(&tx, SETTING_COLLECT_SINCE)?.unwrap_or(i64::MIN);
             for n in items {
-                if known.exists(params![n.uid])? {
+                if n.delivered_at < since || known.exists(params![n.uid])? {
                     continue;
                 }
                 let body = n.body.trim();
@@ -383,6 +396,7 @@ impl Store {
                 },
             ))
         })?;
+        let generation = generation(&self.conn)?;
         for row in rows {
             let (key, m) = row?;
             match groups.last_mut() {
@@ -390,6 +404,7 @@ impl Store {
                 _ => groups.push(Group {
                     key,
                     messages: vec![m],
+                    generation,
                 }),
             }
         }
@@ -451,6 +466,48 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    /// Starts over from `since` (unix seconds): deletes every task and the messages delivered
+    /// before it, marks the rest to be analyzed again, and stores `since` so collect never
+    /// takes an older notification again.
+    pub fn reset_since(&mut self, since: i64) -> Result<Reset> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tasks_deleted = tx.execute("DELETE FROM tasks", [])?;
+        let messages_deleted = tx.execute(
+            "DELETE FROM messages WHERE delivered_at < ?1",
+            params![since],
+        )?;
+        // A repeat whose original went is now the only copy: it is read like any message.
+        tx.execute(
+            "UPDATE messages SET duplicate_of = NULL
+             WHERE duplicate_of IS NOT NULL AND duplicate_of NOT IN (SELECT id FROM messages)",
+            [],
+        )?;
+        let to_analyze = tx.execute(
+            "UPDATE messages SET analyzed_at = NULL, attempts = 0, stalls = 0
+             WHERE duplicate_of IS NULL",
+            [],
+        )?;
+        let next = generation(&tx)? + 1;
+        for (key, value) in [
+            (SETTING_COLLECT_SINCE, since.to_string()),
+            (SETTING_GENERATION, next.to_string()),
+        ] {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Reset {
+            tasks_deleted,
+            messages_deleted,
+            to_analyze,
+        })
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -526,7 +583,12 @@ impl Store {
 
     /// Counts one failed provider call against these messages.
     pub fn record_failure(&mut self, group: &Group) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if generation(&tx)? != group.generation {
+            return Ok(());
+        }
         {
             let mut stmt = tx.prepare(
                 "UPDATE messages SET attempts = attempts + 1 WHERE id = ?1 AND analyzed_at IS NULL",
@@ -541,7 +603,12 @@ impl Store {
 
     /// Counts one run this group stopped as "provider unavailable"; it then sorts last.
     pub fn record_stall(&mut self, group: &Group) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if generation(&tx)? != group.generation {
+            return Ok(());
+        }
         {
             let mut stmt = tx.prepare(
                 "UPDATE messages SET stalls = stalls + 1 WHERE id = ?1 AND analyzed_at IS NULL",
@@ -600,6 +667,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if generation(&tx)? != group.generation {
+            return Ok(Saved::default());
+        }
         {
             let mut still_pending =
                 tx.prepare("SELECT analyzed_at IS NULL FROM messages WHERE id = ?1")?;
@@ -818,6 +888,32 @@ pub struct AppStats {
 
 const SETTING_APPS: &str = "apps";
 const SETTING_NAMES: &str = "user_names";
+/// Unix seconds; collect skips notifications delivered before it (set by `reset_since`).
+const SETTING_COLLECT_SINCE: &str = "collect_since";
+/// How many times the store was reset; see `Group::generation`.
+const SETTING_GENERATION: &str = "generation";
+
+/// An integer setting; a stored value that does not parse is an error, never a silent default
+/// (a lost `collect_since` would bring every old notification back).
+fn int_setting(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    value
+        .map(|v| {
+            v.parse()
+                .map_err(|_| anyhow!("setting {key} is not a number: {v:?}"))
+        })
+        .transpose()
+}
+
+fn generation(conn: &Connection) -> Result<i64> {
+    Ok(int_setting(conn, SETTING_GENERATION)?.unwrap_or(0))
+}
 
 /// A thread's own open tasks shown to the model, newest first; keeps the prompt bounded.
 const THREAD_TASKS_IN_PROMPT: i64 = 100;
@@ -1819,5 +1915,73 @@ mod tests {
             ignored[0].title,
             format!("Noise {}", OPEN_TASKS_IN_PROMPT + 4)
         );
+    }
+
+    #[test]
+    fn reset_keeps_messages_from_the_cut_off_and_collect_skips_older_ones() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[
+            note("old", "T1", "review PR 1 please", 100),
+            note("new", "T1", "review PR 2 please", 200),
+        ])
+        .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Review PRs", None)], &[])
+            .unwrap();
+        let r = s.reset_since(150).unwrap();
+        assert_eq!(
+            r,
+            Reset {
+                tasks_deleted: 1,
+                messages_deleted: 1,
+                to_analyze: 1
+            }
+        );
+        assert!(s.open_tasks().unwrap().is_empty());
+        let pending = s.pending_groups().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].messages.len(), 1);
+        assert_eq!(pending[0].messages[0].body, "review PR 2 please");
+        // the old notification is still in the OS store: collect must not bring it back
+        let c = s
+            .collect(&[
+                note("old", "T1", "review PR 1 please", 100),
+                note("older", "T2", "deploy it", 149),
+                note("later", "T2", "deploy it now", 150),
+            ])
+            .unwrap();
+        assert_eq!(c.added, 1);
+        assert_eq!(s.setting("collect_since").unwrap().as_deref(), Some("150"));
+    }
+
+    #[test]
+    fn a_reply_read_before_a_reset_is_dropped() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("a", "T1", "review PR 1 please", 200)])
+            .unwrap();
+        let stale = s.pending_groups().unwrap().remove(0);
+        s.reset_since(100).unwrap();
+        let saved = s
+            .save_group_result(&stale, &[task("Old idea", None)], &[])
+            .unwrap();
+        assert_eq!(saved.added, 0);
+        assert!(s.open_tasks().unwrap().is_empty());
+        s.record_failure(&stale).unwrap();
+        s.record_stall(&stale).unwrap();
+        let counts: (i64, i64) = s
+            .conn
+            .query_row("SELECT attempts, stalls FROM messages", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(counts, (0, 0));
+        let fresh = s.pending_groups().unwrap().remove(0);
+        assert_eq!(fresh.generation, 1);
+        let saved = s
+            .save_group_result(&fresh, &[task("Review PR 1", None)], &[])
+            .unwrap();
+        assert_eq!(saved.added, 1);
+        s.set_setting("collect_since", "abc").unwrap();
+        assert!(s.collect(&[note("b", "T1", "x", 300)]).is_err());
     }
 }

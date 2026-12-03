@@ -41,6 +41,13 @@ enum Command {
         #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(10..))]
         interval: u64,
     },
+    /// Start over from a day: delete every task and the messages before that day, analyze the
+    /// rest again, and never collect older notifications
+    Reset {
+        /// `today` or YYYY-MM-DD (local midnight)
+        #[arg(long)]
+        since: String,
+    },
     /// List open tasks, newest first
     Tasks {
         #[arg(long)]
@@ -57,6 +64,23 @@ enum Command {
         #[arg(long, value_name = "APP")]
         off: Vec<String>,
     },
+}
+
+/// Local midnight of `today` or a YYYY-MM-DD day, in unix seconds.
+fn start_of_day(day: &str) -> Result<i64> {
+    let date = if day == "today" {
+        chrono::Local::now().date_naive()
+    } else {
+        chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .map_err(|_| anyhow::anyhow!("--since takes today or YYYY-MM-DD, not {day:?}"))?
+    };
+    if date > chrono::Local::now().date_naive() {
+        anyhow::bail!("--since {day} is in the future: it would delete everything");
+    }
+    date.and_hms_opt(0, 0, 0)
+        .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+        .map(|t| t.timestamp())
+        .ok_or_else(|| anyhow::anyhow!("{day} has no local midnight"))
 }
 
 fn open_store() -> Result<Store> {
@@ -235,6 +259,15 @@ fn main() -> Result<()> {
                 }
                 std::thread::sleep(Duration::from_secs(interval));
             }
+        }
+        Command::Reset { since } => {
+            let cut = start_of_day(&since)?;
+            let r = open_store()?.reset_since(cut)?;
+            println!(
+                "reset to {since}: {} tasks and {} older messages deleted, {} messages to analyze",
+                r.tasks_deleted, r.messages_deleted, r.to_analyze
+            );
+            Ok(())
         }
         Command::Tasks { json } => print_tasks(&open_store()?, json),
         Command::Setup => {

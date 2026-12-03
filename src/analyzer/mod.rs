@@ -226,6 +226,7 @@ pub fn analyze(store: &mut Store, provider: &dyn Provider, today: &str) -> Resul
                 .map(|c| Group {
                     key: g.key.clone(),
                     messages: c.to_vec(),
+                    generation: g.generation,
                 })
                 .collect::<Vec<_>>()
         })

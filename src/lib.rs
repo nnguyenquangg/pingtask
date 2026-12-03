@@ -1,6 +1,7 @@
 //! task-tracker: OS chat notifications → AI-extracted tasks.
 
 pub mod analyzer;
+pub mod choice;
 pub mod source;
 pub mod store;
 

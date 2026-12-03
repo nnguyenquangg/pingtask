@@ -32,8 +32,9 @@ pub trait Source {
     fn apps(&self) -> anyhow::Result<Vec<DetectedApp>>;
 }
 
-/// Apps whose notifications are chat messages. Browsers are included because web chats
-/// (Google Chat, Hplix, Teams web) notify through them.
+/// Known chat apps: read by default until the user chooses (`setup`), listed first, and named
+/// here. Browsers are included because web chats (Google Chat, Hplix, Teams web) notify
+/// through them.
 pub const CHAT_APPS: &[(&str, &str)] = &[
     ("com.tinyspeck.slackmacgap", "Slack"),
     ("com.hnc.discord", "Discord"),
@@ -59,16 +60,19 @@ pub fn app_name(app_id: &str) -> Option<&'static str> {
 }
 
 /// Name to show for any app: the known chat app name, else the last part of the bundle id
-/// (`com.example.Mail` → `Mail`).
+/// (`com.example.Mail` → `Mail`). Bundle ids come from the OS store and any local app can
+/// register one, so the result is sanitized like message text.
 pub fn display_name(app_id: &str) -> String {
-    app_name(app_id).map(str::to_string).unwrap_or_else(|| {
-        app_id
-            .rsplit('.')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(app_id)
-            .to_string()
-    })
+    match app_name(app_id) {
+        Some(name) => name.to_string(),
+        None => crate::sanitize(
+            app_id
+                .rsplit('.')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(app_id),
+        ),
+    }
 }
 
 /// The apps chosen when the user has not chosen: known chat apps that have notifications.

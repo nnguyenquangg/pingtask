@@ -1,21 +1,17 @@
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use task_tracker::analyzer::{self, provider_by_name};
-use task_tracker::source::{
-    DetectedApp, Notification, Source, app_name, default_choice, display_name, macos::MacosSource,
-};
+use task_tracker::choice;
+use task_tracker::source::{DetectedApp, Notification, Source, default_choice, macos::MacosSource};
 use task_tracker::store::{self, Store};
 use task_tracker::{local_today, sanitize};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Turn chat notifications from the OS into tasks with AI"
-)]
+#[command(version, about = "Turn notifications from the OS into tasks with AI")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -23,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Copy new chat notifications from the OS into the local store
+    /// Copy new notifications of the chosen apps from the OS into the local store
     Collect,
     /// Extract tasks from collected, not yet analyzed threads
     Analyze {
@@ -67,18 +63,19 @@ fn open_store() -> Result<Store> {
     Store::open(&store::default_path()?)
 }
 
-fn source() -> Result<MacosSource> {
-    MacosSource::from_env()
-}
-
 /// The apps to read. Before the user has chosen, `setup` runs when there is a terminal to ask
 /// in; otherwise the known chat apps are read and a hint is printed.
-fn chosen_apps(store: &mut Store, src: &MacosSource) -> Result<Vec<String>> {
+fn apps_to_read(store: &mut Store, detected: &[DetectedApp]) -> Result<Vec<String>> {
     if let Some(apps) = store.chosen_apps()? {
         return Ok(apps);
     }
-    if std::io::stdin().is_terminal() {
-        setup(store, src)?;
+    if std::io::stdin().is_terminal() && !detected.is_empty() {
+        choice::setup(
+            store,
+            detected,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout(),
+        )?;
         if let Some(apps) = store.chosen_apps()? {
             return Ok(apps);
         }
@@ -86,11 +83,7 @@ fn chosen_apps(store: &mut Store, src: &MacosSource) -> Result<Vec<String>> {
     eprintln!(
         "note: no apps chosen yet; reading known chat apps. Run `task-tracker setup` to choose."
     );
-    Ok(default_choice(&src.apps()?))
-}
-
-fn read_os(src: &MacosSource, apps: &[String]) -> Result<Vec<Notification>> {
-    src.read(apps)
+    Ok(default_choice(detected))
 }
 
 fn save(store: &mut Store, items: &[Notification]) -> Result<()> {
@@ -105,139 +98,18 @@ fn save(store: &mut Store, items: &[Notification]) -> Result<()> {
     Ok(())
 }
 
-fn ask(prompt: &str) -> Result<String> {
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(line.trim().to_string())
-}
-
-/// Detected apps, known chat apps first, each with whether it is read now.
-fn app_rows(detected: &[DetectedApp], chosen: &[String]) -> Vec<(DetectedApp, bool)> {
-    let mut rows: Vec<(DetectedApp, bool)> = detected
-        .iter()
-        .map(|a| (a.clone(), chosen.contains(&a.app_id)))
-        .collect();
-    rows.sort_by_key(|(a, _)| (app_name(&a.app_id).is_none(), -a.notifications));
-    rows
-}
-
-fn print_apps(rows: &[(DetectedApp, bool)]) {
-    for (i, (a, on)) in rows.iter().enumerate() {
-        println!(
-            "{:>3}. [{}] {:<22} {:<40} {:>6} notifications",
-            i + 1,
-            if *on { "x" } else { " " },
-            sanitize(&display_name(&a.app_id)),
-            sanitize(&a.app_id),
-            a.notifications
+fn names_hint(store: &Store) -> Result<()> {
+    if store.user_names()?.is_empty() {
+        eprintln!(
+            "note: your names are not set, so only direct messages and @you count as yours. Run `task-tracker setup`."
         );
     }
-}
-
-/// Parses "1 3 5" / "1,3,5" into row indexes; None on anything else.
-fn parse_picks(input: &str, len: usize) -> Option<Vec<usize>> {
-    input
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            s.parse::<usize>()
-                .ok()
-                .filter(|n| (1..=len).contains(n))
-                .map(|n| n - 1)
-        })
-        .collect()
-}
-
-fn setup(store: &mut Store, src: &MacosSource) -> Result<()> {
-    let detected = src.apps()?;
-    let current = match store.chosen_apps()? {
-        Some(c) => c,
-        None => default_choice(&detected),
-    };
-    let rows = app_rows(&detected, &current);
-    println!("Apps with notifications on this Mac ([x] = read):");
-    print_apps(&rows);
-    let chosen: Vec<String> = loop {
-        let input = ask("Numbers of the apps to read (Enter keeps the [x] ones): ")?;
-        if input.is_empty() {
-            break rows
-                .iter()
-                .filter(|(_, on)| *on)
-                .map(|(a, _)| a.app_id.clone())
-                .collect();
-        }
-        match parse_picks(&input, rows.len()) {
-            Some(picks) => {
-                break picks
-                    .into_iter()
-                    .map(|i| rows[i].0.app_id.clone())
-                    .collect();
-            }
-            None => println!("Type numbers from the list, separated by spaces or commas."),
-        }
-    };
-    store.set_chosen_apps(&chosen)?;
-    println!("reading {} apps", chosen.len());
-
-    let names = store.user_names()?;
-    let shown = if names.is_empty() {
-        "none".to_string()
-    } else {
-        names.join(", ")
-    };
-    let input = ask(&format!(
-        "Your names and handles as people write them, comma-separated (now: {shown}; Enter keeps): "
-    ))?;
-    if !input.is_empty() {
-        let names: Vec<String> = input.split(',').map(|n| n.trim().to_string()).collect();
-        store.set_user_names(&names)?;
-    }
-    Ok(())
-}
-
-fn apps_cmd(store: &mut Store, src: &MacosSource, on: &[String], off: &[String]) -> Result<()> {
-    let detected = src.apps()?;
-    let mut chosen = match store.chosen_apps()? {
-        Some(c) => c,
-        None => default_choice(&detected),
-    };
-    let resolve = |arg: &str| -> Result<String> {
-        detected
-            .iter()
-            .map(|a| a.app_id.clone())
-            .chain(chosen.iter().cloned())
-            .find(|id| id == arg || display_name(id).eq_ignore_ascii_case(arg))
-            .ok_or_else(|| anyhow::anyhow!("no app {arg:?} in the list (use the bundle id)"))
-    };
-    let (on_ids, off_ids): (Vec<String>, Vec<String>) = (
-        on.iter().map(|a| resolve(a)).collect::<Result<_>>()?,
-        off.iter().map(|a| resolve(a)).collect::<Result<_>>()?,
-    );
-    if !on_ids.is_empty() || !off_ids.is_empty() {
-        chosen.retain(|id| !off_ids.contains(id));
-        for id in on_ids {
-            if !chosen.contains(&id) {
-                chosen.push(id);
-            }
-        }
-        store.set_chosen_apps(&chosen)?;
-    } else if store.chosen_apps()?.is_none() {
-        println!("(not chosen yet: [x] marks the known chat apps read by default)");
-    }
-    print_apps(&app_rows(&detected, &chosen));
     Ok(())
 }
 
 /// Returns false when the provider was unavailable and the run stopped early.
 fn analyze(store: &mut Store, provider: &str) -> Result<bool> {
     let p = provider_by_name(provider)?;
-    if store.user_names()?.is_empty() {
-        eprintln!(
-            "note: your names are not set, so only direct messages and @you count as yours. Run `task-tracker setup`."
-        );
-    }
     let r = analyzer::analyze(store, p.as_ref(), &local_today())?;
     println!(
         "analyzed: {} calls with {provider}, {} new tasks, {} unusable replies",
@@ -287,7 +159,7 @@ fn print_tasks(store: &Store, json: bool) -> Result<()> {
             "#{:<4} [{:<6}] {} · {} — {}{due}",
             t.id,
             t.priority,
-            t.app_name,
+            sanitize(&t.app_name),
             sanitize(&t.channel),
             sanitize(&t.title)
         );
@@ -300,16 +172,15 @@ fn print_tasks(store: &Store, json: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Commands that read the OS list its apps before opening the store, so a missing
+    // permission fails without creating or touching the store.
     match cli.command {
-        // The OS is read (`src.apps()`) before the store is opened, so a missing permission
-        // fails without creating or touching the store.
         Command::Collect => {
-            let src = source()?;
-            src.apps()?;
+            let src = MacosSource::from_env()?;
+            let detected = src.apps()?;
             let mut store = open_store()?;
-            let apps = chosen_apps(&mut store, &src)?;
-            let items = read_os(&src, &apps)?;
-            save(&mut store, &items)
+            let apps = apps_to_read(&mut store, &detected)?;
+            save(&mut store, &src.read(&apps)?)
         }
         Command::Analyze {
             provider,
@@ -319,34 +190,38 @@ fn main() -> Result<()> {
             if retry_failed {
                 println!("retrying {} messages", store.reset_failures()?);
             }
+            names_hint(&store)?;
             finish(analyze(&mut store, &provider)?)
         }
         Command::Run { provider } => {
-            let src = source()?;
-            src.apps()?;
+            let src = MacosSource::from_env()?;
+            let detected = src.apps()?;
             let mut store = open_store()?;
-            let apps = chosen_apps(&mut store, &src)?;
-            let items = read_os(&src, &apps)?;
-            save(&mut store, &items)?;
+            let apps = apps_to_read(&mut store, &detected)?;
+            save(&mut store, &src.read(&apps)?)?;
+            names_hint(&store)?;
             finish(analyze(&mut store, &provider)?)
         }
         Command::Watch { provider, interval } => {
-            let src = source()?;
-            src.apps()?;
+            let src = MacosSource::from_env()?;
+            let detected = src.apps()?;
             let mut store = open_store()?;
-            chosen_apps(&mut store, &src)?;
+            apps_to_read(&mut store, &detected)?;
+            names_hint(&store)?;
             loop {
                 // A failed collect (permission revoked, OS DB busy) still lets already
                 // collected messages be analyzed; a failed cycle never ends the watch.
                 // The choice is re-read each cycle, so `apps --on/--off` applies without a
                 // restart.
-                let cycle = || -> Result<Vec<Notification>> {
-                    let apps = store.chosen_apps()?.unwrap_or_else(|| {
-                        src.apps().map(|d| default_choice(&d)).unwrap_or_default()
-                    });
-                    read_os(&src, &apps)
+                let apps = match store.chosen_apps() {
+                    Ok(Some(apps)) => Ok(apps),
+                    Ok(None) => src.apps().map(|d| default_choice(&d)),
+                    Err(e) => Err(e),
                 };
-                if let Err(e) = cycle().and_then(|items| save(&mut store, &items)) {
+                if let Err(e) = apps
+                    .and_then(|apps| src.read(&apps))
+                    .and_then(|items| save(&mut store, &items))
+                {
                     eprintln!("collect failed: {e:#}");
                 }
                 if let Err(e) = analyze(&mut store, &provider) {
@@ -357,14 +232,23 @@ fn main() -> Result<()> {
         }
         Command::Tasks { json } => print_tasks(&open_store()?, json),
         Command::Setup => {
-            let src = source()?;
-            src.apps()?;
-            setup(&mut open_store()?, &src)
+            let detected = MacosSource::from_env()?.apps()?;
+            choice::setup(
+                &mut open_store()?,
+                &detected,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout(),
+            )
         }
         Command::Apps { on, off } => {
-            let src = source()?;
-            src.apps()?;
-            apps_cmd(&mut open_store()?, &src, &on, &off)
+            let detected = MacosSource::from_env()?.apps()?;
+            choice::apps(
+                &mut open_store()?,
+                &detected,
+                &on,
+                &off,
+                &mut std::io::stdout(),
+            )
         }
     }
 }

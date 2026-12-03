@@ -220,7 +220,8 @@ pub fn analyze(store: &mut Store, provider: &dyn Provider, today: &str) -> Resul
             .unwrap_or("?");
         let what = format!("a {app} thread ({} messages)", group.messages.len());
         // Re-read per thread: tasks the previous thread created can be joined by this one.
-        let open_tasks = match store.recent_open_tasks(OPEN_TASKS_IN_PROMPT) {
+        // The thread's own open tasks are always included, however old.
+        let open_tasks = match store.open_tasks_for_prompt(&group.key, OPEN_TASKS_IN_PROMPT) {
             Ok(t) => t,
             Err(e) => {
                 warn(&format!("store error on {what}: {e:#}"));

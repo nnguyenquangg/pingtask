@@ -261,6 +261,7 @@ impl Store {
     }
 
     /// Inserts notifications not seen before; returns how many will be analyzed.
+    #[cfg(test)]
     pub fn insert_notifications(&mut self, items: &[Notification]) -> Result<usize> {
         Ok(self.collect(items)?.added)
     }
@@ -268,6 +269,8 @@ impl Store {
     /// Inserts notifications not seen before (by uid). One whose text repeats a stored message
     /// within `DUPLICATE_WINDOW_SECS` is kept as a duplicate of it and marked analyzed: the
     /// same chat message often notifies through the app and the browser, sometimes twice.
+    /// Within one app a repeat counts only with the same title and subtitle (sender and
+    /// conversation), so two people writing "LGTM, merging now" stay two messages.
     pub fn collect(&mut self, items: &[Notification]) -> Result<Collected> {
         // IMMEDIATE: the duplicate check and the insert see the same rows when `watch` and
         // a manual `run` collect at once.
@@ -279,7 +282,8 @@ impl Store {
             let mut known = tx.prepare("SELECT 1 FROM messages WHERE uid = ?1")?;
             let mut original = tx.prepare(
                 "SELECT COALESCE(duplicate_of, id) FROM messages
-                 WHERE delivered_at BETWEEN ?2 - ?3 AND ?2 + ?3 AND trim(body) = ?1
+                 WHERE delivered_at BETWEEN ?2 - ?3 AND ?2 + ?3 AND body = ?1
+                   AND (app_id != ?4 OR (title = ?5 AND subtitle = ?6))
                  ORDER BY delivered_at, id LIMIT 1",
             )?;
             let mut insert = tx.prepare(
@@ -296,9 +300,17 @@ impl Store {
                 let body = n.body.trim();
                 let dup_of: Option<i64> = if body.chars().count() >= DUPLICATE_MIN_CHARS {
                     original
-                        .query_row(params![body, n.delivered_at, DUPLICATE_WINDOW_SECS], |r| {
-                            r.get(0)
-                        })
+                        .query_row(
+                            params![
+                                body,
+                                n.delivered_at,
+                                DUPLICATE_WINDOW_SECS,
+                                n.app_id,
+                                n.title,
+                                n.subtitle
+                            ],
+                            |r| r.get(0),
+                        )
                         .optional()?
                 } else {
                     None
@@ -309,7 +321,8 @@ impl Store {
                     display_name(&n.app_id),
                     n.title,
                     n.subtitle,
-                    n.body,
+                    // Stored trimmed, so the repeat check compares like with like.
+                    body,
                     n.thread_key,
                     group_key(n),
                     n.delivered_at,
@@ -374,14 +387,19 @@ impl Store {
         Ok(groups)
     }
 
-    /// The most recently created open tasks of every thread, newest first.
-    pub fn recent_open_tasks(&self, limit: usize) -> Result<Vec<OpenTaskRef>> {
+    /// The open tasks the model sees for a thread: all of that thread's, plus the `limit`
+    /// most recent of every thread (so a follow-up from another app can join one), newest
+    /// first.
+    pub fn open_tasks_for_prompt(&self, group_key: &str, limit: usize) -> Result<Vec<OpenTaskRef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, app_name, channel FROM tasks WHERE status != 'done'
-             ORDER BY created_at DESC, id DESC LIMIT ?1",
+            "SELECT id, title, app_name, channel FROM tasks
+             WHERE status != 'done' AND (group_key = ?2 OR id IN (
+               SELECT id FROM tasks WHERE status != 'done'
+               ORDER BY created_at DESC, id DESC LIMIT ?1))
+             ORDER BY created_at DESC, id DESC",
         )?;
         let rows = stmt
-            .query_map(params![limit as i64], |r| {
+            .query_map(params![limit as i64, group_key], |r| {
                 Ok(OpenTaskRef {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -413,11 +431,25 @@ impl Store {
         Ok(())
     }
 
-    /// App ids the user chose to read; `None` until they chose.
+    /// App ids the user chose to read; `None` until they chose. A value that does not parse
+    /// is reported and treated as not chosen, so `setup` can write a good one.
     pub fn chosen_apps(&self) -> Result<Option<Vec<String>>> {
-        self.setting(SETTING_APPS)?
-            .map(|v| serde_json::from_str(&v).context("bad app choice in settings"))
-            .transpose()
+        self.json_setting(SETTING_APPS)
+    }
+
+    fn json_setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let Some(raw) = self.setting(key)? else {
+            return Ok(None);
+        };
+        match serde_json::from_str(&raw) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                eprintln!(
+                    "warning: ignoring unreadable setting {key:?} ({e}); run `task-tracker setup`"
+                );
+                Ok(None)
+            }
+        }
     }
 
     pub fn set_chosen_apps(&mut self, apps: &[String]) -> Result<()> {
@@ -426,18 +458,21 @@ impl Store {
 
     /// The user's names and handles, so the model can tell which messages concern them.
     pub fn user_names(&self) -> Result<Vec<String>> {
-        Ok(self
-            .setting(SETTING_NAMES)?
-            .map(|v| serde_json::from_str(&v).context("bad names in settings"))
-            .transpose()?
-            .unwrap_or_default())
+        Ok(self.json_setting(SETTING_NAMES)?.unwrap_or_default())
     }
 
+    /// Saves up to `MAX_NAMES` names of up to `MAX_NAME_CHARS` each (they go in every prompt).
     pub fn set_user_names(&mut self, names: &[String]) -> Result<()> {
         let clean: Vec<String> = names
             .iter()
-            .map(|n| crate::sanitize(n))
+            .map(|n| {
+                crate::sanitize(n)
+                    .chars()
+                    .take(MAX_NAME_CHARS)
+                    .collect::<String>()
+            })
             .filter(|n| !n.is_empty())
+            .take(MAX_NAMES)
             .collect();
         self.set_setting(SETTING_NAMES, &serde_json::to_string(&clean)?)
     }
@@ -490,13 +525,13 @@ impl Store {
     }
 
     /// Stores the tasks of one group and marks all its messages analyzed, atomically.
-    /// Tasks whose title equals an open task of the same thread (case-insensitive) are skipped.
     /// If another process already analyzed any of these messages meanwhile, nothing is saved.
-    /// Returns how many tasks were added.
     ///
     /// A task naming `existing_task_id` attaches its messages to that task instead, but only
     /// when the id is in `shown` (the open tasks the model was given) and the task is still
-    /// open: the model cannot touch any other task.
+    /// open: the model cannot touch any other task. Otherwise a task whose title equals an
+    /// open task of the same thread, or of a task attached to in this reply
+    /// (case-insensitive), is skipped.
     pub fn save_group_result(
         &mut self,
         group: &Group,
@@ -538,6 +573,7 @@ impl Store {
         let t = now();
         let mut out = Saved::default();
         let mut seen = existing;
+        let mut attached_to: Vec<i64> = Vec::new();
         for task in tasks {
             // Keep only ids that belong to this group: the model may echo ids it was not given.
             let ids: Vec<i64> = task
@@ -552,9 +588,13 @@ impl Store {
                 ids
             };
             if let Some(target) = task.existing_task_id.filter(|id| shown.contains(id))
-                && attach(&tx, target, &ids)?
+                && let Some(Attached { title, changed }) = attach(&tx, target, &ids)?
             {
-                out.attached += 1;
+                if changed && !attached_to.contains(&target) {
+                    attached_to.push(target);
+                    out.attached += 1;
+                }
+                seen.push(title.to_lowercase());
                 continue;
             }
             let title = crate::sanitize(&task.title);
@@ -621,29 +661,45 @@ impl Store {
 const SETTING_APPS: &str = "apps";
 const SETTING_NAMES: &str = "user_names";
 
-/// Adds message ids to an open task's sources; false when the task is gone or done.
-fn attach(conn: &Connection, task_id: i64, ids: &[i64]) -> Result<bool> {
-    let current: Option<String> = conn
+const MAX_NAMES: usize = 20;
+const MAX_NAME_CHARS: usize = 100;
+
+struct Attached {
+    title: String,
+    /// False when every id was already a source of the task.
+    changed: bool,
+}
+
+/// Adds message ids to an open task's sources. `None` when the task is gone, done, or its
+/// stored ids do not parse (they are left alone rather than overwritten).
+fn attach(conn: &Connection, task_id: i64, ids: &[i64]) -> Result<Option<Attached>> {
+    let row: Option<(String, String)> = conn
         .query_row(
-            "SELECT source_message_ids FROM tasks WHERE id = ?1 AND status != 'done'",
+            "SELECT title, source_message_ids FROM tasks WHERE id = ?1 AND status != 'done'",
             params![task_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(current) = current else {
-        return Ok(false);
+    let Some((title, current)) = row else {
+        return Ok(None);
     };
-    let mut all: Vec<i64> = serde_json::from_str(&current).unwrap_or_default();
+    let Ok(mut all) = serde_json::from_str::<Vec<i64>>(&current) else {
+        return Ok(None);
+    };
+    let before = all.len();
     for id in ids {
         if !all.contains(id) {
             all.push(*id);
         }
     }
-    conn.execute(
-        "UPDATE tasks SET source_message_ids = ?1 WHERE id = ?2",
-        params![serde_json::to_string(&all)?, task_id],
-    )?;
-    Ok(true)
+    let changed = all.len() > before;
+    if changed {
+        conn.execute(
+            "UPDATE tasks SET source_message_ids = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&all)?, task_id],
+        )?;
+    }
+    Ok(Some(Attached { title, changed }))
 }
 
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {
@@ -1019,7 +1075,7 @@ mod tests {
         let g = s.pending_groups().unwrap().remove(0);
         s.save_group_result(&g, &[task("Review PR 12", None)], &[])
             .unwrap();
-        let first = s.recent_open_tasks(10).unwrap()[0].clone();
+        let first = s.open_tasks_for_prompt("", 10).unwrap()[0].clone();
 
         s.insert_notifications(&[note("b", "T2", "ping on PR 12", 2)])
             .unwrap();
@@ -1067,7 +1123,7 @@ mod tests {
         let g = s.pending_groups().unwrap().remove(0);
         s.save_group_result(&g, &[task("Review PR 12", None)], &[])
             .unwrap();
-        let id = s.recent_open_tasks(10).unwrap()[0].id;
+        let id = s.open_tasks_for_prompt("", 10).unwrap()[0].id;
         s.conn
             .execute(
                 "UPDATE tasks SET status = 'done' WHERE id = ?1",
@@ -1134,5 +1190,108 @@ mod tests {
             .unwrap();
         assert_eq!(c.duplicates, 1);
         assert_eq!(s.pending_groups().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_people_with_the_same_words_are_two_messages() {
+        let (_d, mut s) = store();
+        let mut bob = note("a", "T1", "LGTM, merging now", 1000);
+        bob.title = "Bob".into();
+        let mut ann = note("b", "T1", "LGTM, merging now", 1010);
+        ann.title = "Ann".into();
+        let mut ann_again = ann.clone();
+        ann_again.uid = "c".into();
+        let c = s.collect(&[bob, ann, ann_again]).unwrap();
+        assert_eq!(
+            c,
+            Collected {
+                added: 2,
+                duplicates: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_thread_always_sees_its_own_open_tasks() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("old", "OLD", "review PR 1", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Old task", None)], &[])
+            .unwrap();
+        for i in 0..(OPEN_TASKS_IN_PROMPT + 5) {
+            s.insert_notifications(&[note(&format!("n{i}"), &format!("T{i}"), "x", 10 + i as i64)])
+                .unwrap();
+            let g = s.pending_groups().unwrap().remove(0);
+            s.save_group_result(&g, &[task(&format!("Task {i}"), None)], &[])
+                .unwrap();
+        }
+        let key = g.key.clone();
+        let shown = s.open_tasks_for_prompt(&key, OPEN_TASKS_IN_PROMPT).unwrap();
+        assert_eq!(shown.len(), OPEN_TASKS_IN_PROMPT + 1);
+        assert!(shown.iter().any(|t| t.title == "Old task"));
+        let other = s
+            .open_tasks_for_prompt("nope", OPEN_TASKS_IN_PROMPT)
+            .unwrap();
+        assert_eq!(other.len(), OPEN_TASKS_IN_PROMPT);
+        assert!(!other.iter().any(|t| t.title == "Old task"));
+    }
+
+    #[test]
+    fn unreadable_settings_count_as_unset() {
+        let (_d, mut s) = store();
+        s.set_setting("apps", "{not json").unwrap();
+        s.set_setting("user_names", "42").unwrap();
+        assert_eq!(s.chosen_apps().unwrap(), None);
+        assert!(s.user_names().unwrap().is_empty());
+        s.set_chosen_apps(&["com.hnc.discord".into()]).unwrap();
+        assert_eq!(
+            s.chosen_apps().unwrap(),
+            Some(vec!["com.hnc.discord".to_string()])
+        );
+    }
+
+    #[test]
+    fn names_are_capped() {
+        let (_d, mut s) = store();
+        let many: Vec<String> = (0..50).map(|i| format!("{i}{}", "x".repeat(300))).collect();
+        s.set_user_names(&many).unwrap();
+        let got = s.user_names().unwrap();
+        assert_eq!(got.len(), 20);
+        assert!(got.iter().all(|n| n.chars().count() == 100));
+    }
+
+    #[test]
+    fn attaching_the_same_messages_twice_counts_once() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("a", "T1", "review PR 12", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Review PR 12", None)], &[])
+            .unwrap();
+        let id = s.open_tasks().unwrap()[0].id;
+        s.insert_notifications(&[note("b", "T2", "ping", 2)])
+            .unwrap();
+        let g2 = s.pending_groups().unwrap().remove(0);
+        let follow = NewTask {
+            existing_task_id: Some(id),
+            ..task("Review PR 12", None)
+        };
+        // the same follow-up twice, plus a new task repeating the attached title
+        let saved = s
+            .save_group_result(
+                &g2,
+                &[follow.clone(), follow, task("review pr 12", None)],
+                &[id],
+            )
+            .unwrap();
+        assert_eq!(
+            saved,
+            Saved {
+                added: 0,
+                attached: 1
+            }
+        );
+        assert_eq!(s.open_tasks().unwrap().len(), 1);
     }
 }

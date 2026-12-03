@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Task Tracker</title>
+<title>Pingtask</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,8 +11,8 @@
 <div class="window">
   <div class="titlebar">
     <div class="tab">
-      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#FF8A3D" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>
-      <div><b>Task Tracker</b><small>macOS notifications → Claude</small></div>
+      <img src="logo.png" alt="" width="16" height="16">
+      <div><b>Pingtask</b><small>macOS notifications → Claude</small></div>
     </div>
     <div class="tb-right">
       <button type="button" class="btn-ghost" id="analyze" style="height:28px">
@@ -74,7 +74,7 @@
           <div class="opt sel"><span class="sdot" style="background:var(--green)"></span>
             <div class="t"><b>Claude Code</b><span>no tools · JSON only</span></div></div>
           <div class="opt dim"><span class="sdot" style="background:var(--text-3)"></span>
-            <div class="t"><b>Codex</b><span>from the CLI: <span class="mono">task-tracker analyze --provider codex</span></span></div></div>
+            <div class="t"><b>Codex</b><span>from the CLI: <span class="mono">pingtask analyze --provider codex</span></span></div></div>
         </section>
       </div>
       <div id="src-warn"></div>
@@ -92,7 +92,7 @@
         <div class="onb-step" id="onb-step">step 1 of 1 · first open</div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <h2 id="onb-title">Connect your apps <span>— pick whose notifications to read</span></h2>
-          <p>These apps have shown notifications on this Mac. Task Tracker reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
+          <p>These apps have shown notifications on this Mac. Pingtask reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
         </div>
         <div id="onb-error"></div>
         <div class="group-h">Chat apps</div>

@@ -28,7 +28,7 @@ impl MacosSource {
     fn unreadable(&self) -> String {
         format!(
             "cannot read the macOS notification database at {}. Grant Full Disk Access to \
-             the app running task-tracker (System Settings → Privacy & Security → Full Disk Access)",
+             the app running pingtask (System Settings → Privacy & Security → Full Disk Access)",
             self.db_path.display()
         )
     }

@@ -79,7 +79,7 @@ pub fn resolve(arg: &str, detected: &[DetectedApp], chosen: &[String]) -> Result
         }
     }
     if ids.is_empty() {
-        bail!("no app {arg:?}: use a name or bundle id from `task-tracker apps`");
+        bail!("no app {arg:?}: use a name or bundle id from `pingtask apps`");
     }
     Ok(ids)
 }
@@ -226,7 +226,7 @@ pub fn apps(
     } else if saved.is_none() {
         writeln!(
             out,
-            "(not chosen yet: [x] marks the known chat apps read by default; `task-tracker setup` to choose)"
+            "(not chosen yet: [x] marks the known chat apps read by default; `pingtask setup` to choose)"
         )?;
     }
     print_apps(out, &app_rows(detected, &chosen))?;

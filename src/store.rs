@@ -548,7 +548,7 @@ impl Store {
             Err(e) => {
                 // The kind only: serde's message can quote the stored value.
                 eprintln!(
-                    "warning: ignoring unreadable setting {key:?} ({:?} error); run `task-tracker setup`",
+                    "warning: ignoring unreadable setting {key:?} ({:?} error); run `pingtask setup`",
                     e.classify()
                 );
                 Ok(None)

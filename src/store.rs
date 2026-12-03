@@ -617,7 +617,7 @@ impl Store {
             seen.push(title.to_lowercase());
             tx.execute(
                 "INSERT INTO tasks (group_key, app_name, channel, title, detail, priority, due, status, source_message_ids, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'new', ?8, ?9)",
                 params![
                     group.key,
                     first.app_name,
@@ -644,12 +644,28 @@ impl Store {
 
     /// Open tasks (not done), newest first.
     pub fn open_tasks(&self) -> Result<Vec<Task>> {
-        let mut stmt = self.conn.prepare(
+        self.tasks_where("status != 'done'", None)
+    }
+
+    /// Open tasks plus the `done_limit` most recently created done ones, newest first.
+    pub fn board_tasks(&self, done_limit: usize) -> Result<Vec<Task>> {
+        self.tasks_where(
+            "status != 'done' OR id IN (SELECT id FROM tasks WHERE status = 'done'
+               ORDER BY created_at DESC, id DESC LIMIT ?1)",
+            Some(done_limit),
+        )
+    }
+
+    /// `filter` is a constant from this file; `limit`, when given, is bound to its `?1`.
+    fn tasks_where(&self, filter: &str, limit: Option<usize>) -> Result<Vec<Task>> {
+        let sql = format!(
             "SELECT id, group_key, app_name, channel, title, detail, priority, due, status, source_message_ids, created_at
-             FROM tasks WHERE status != 'done' ORDER BY created_at DESC, id DESC",
-        )?;
+             FROM tasks WHERE {filter} ORDER BY created_at DESC, id DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let args: Vec<i64> = limit.map(|l| l as i64).into_iter().collect();
         let tasks = stmt
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(args), |r| {
                 let ids: String = r.get(9)?;
                 Ok(Task {
                     id: r.get(0)?,
@@ -668,6 +684,82 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(tasks)
     }
+}
+
+impl Store {
+    /// Sets a task's status. False when no task has this id; an unknown status is an error.
+    pub fn set_task_status(&mut self, id: i64, status: &str) -> Result<bool> {
+        if !TASK_STATUSES.contains(&status) {
+            return Err(anyhow!("unknown task status {status:?}"));
+        }
+        let n = self.conn.execute(
+            "UPDATE tasks SET status = ?1 WHERE id = ?2",
+            params![status, id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Stored messages with these ids, oldest first (ids not found are left out).
+    pub fn messages_by_ids(&self, ids: &[i64]) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, app_name, title, subtitle, body, delivered_at FROM messages WHERE id = ?1",
+        )?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(m) = stmt
+                .query_row(params![id], |r| {
+                    Ok(Message {
+                        id: r.get(0)?,
+                        app_name: r.get(1)?,
+                        title: r.get(2)?,
+                        subtitle: r.get(3)?,
+                        body: r.get(4)?,
+                        delivered_at: r.get(5)?,
+                    })
+                })
+                .optional()?
+            {
+                out.push(m);
+            }
+        }
+        out.sort_by_key(|m| (m.delivered_at, m.id));
+        Ok(out)
+    }
+
+    /// Per app (as stored): messages kept (duplicates left out), threads, open tasks.
+    pub fn app_stats(&self) -> Result<Vec<AppStats>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.app_id, MAX(m.app_name), COUNT(*), COUNT(DISTINCT m.group_key),
+                    (SELECT COUNT(*) FROM tasks t WHERE t.status != 'done' AND t.group_key IN
+                       (SELECT group_key FROM messages WHERE app_id = m.app_id))
+             FROM messages m WHERE m.duplicate_of IS NULL
+             GROUP BY m.app_id ORDER BY COUNT(*) DESC, m.app_id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AppStats {
+                    app_id: r.get(0)?,
+                    app_name: r.get(1)?,
+                    messages: r.get(2)?,
+                    threads: r.get(3)?,
+                    open_tasks: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+}
+
+/// The statuses a task can have, in board order. New tasks from the analyzer are `new`.
+pub const TASK_STATUSES: [&str; 4] = ["new", "todo", "doing", "done"];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AppStats {
+    pub app_id: String,
+    pub app_name: String,
+    pub messages: i64,
+    pub threads: i64,
+    pub open_tasks: i64,
 }
 
 const SETTING_APPS: &str = "apps";
@@ -877,7 +969,7 @@ mod tests {
         assert_eq!(first.priority, "high");
         assert_eq!(first.channel, "#dev");
         assert_eq!(first.app_name, "Slack");
-        assert_eq!(first.status, "todo");
+        assert_eq!(first.status, "new");
         // id 999 was not in the group, so it is dropped
         assert_eq!(first.source_message_ids, vec![g.messages[0].id]);
     }
@@ -1338,5 +1430,40 @@ mod tests {
             }
         );
         assert_eq!(s.open_tasks().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn status_changes_are_checked_and_board_keeps_recent_done() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[
+            note("a", "T1", "review PR 12", 1),
+            note("b", "T1", "and PR 13", 2),
+        ])
+        .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        let ids: Vec<i64> = g.messages.iter().map(|m| m.id).collect();
+        let mut t = task("Review PR 12", None);
+        t.source_message_ids = ids.clone();
+        s.save_group_result(&g, &[t, task("Review PR 13", None)], &[])
+            .unwrap();
+        let tasks = s.board_tasks(50).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|t| t.status == "new"));
+        let id = tasks.iter().find(|t| t.title == "Review PR 12").unwrap().id;
+        assert!(s.set_task_status(id, "doing").unwrap());
+        assert!(s.set_task_status(id, "bogus").is_err());
+        assert!(!s.set_task_status(9999, "todo").unwrap());
+        assert!(s.set_task_status(id, "done").unwrap());
+        assert_eq!(s.open_tasks().unwrap().len(), 1);
+        assert_eq!(s.board_tasks(50).unwrap().len(), 2);
+        assert_eq!(s.board_tasks(0).unwrap().len(), 1);
+        let msgs = s.messages_by_ids(&[ids[1], ids[0], 777]).unwrap();
+        assert_eq!(msgs.iter().map(|m| m.id).collect::<Vec<_>>(), ids);
+        let stats = s.app_stats().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(
+            (stats[0].messages, stats[0].threads, stats[0].open_tasks),
+            (2, 1, 1)
+        );
     }
 }

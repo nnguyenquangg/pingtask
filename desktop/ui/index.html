@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="ascii" id="ascii" aria-hidden="true"></div>
+<div class="window">
+  <div class="titlebar">
+    <div class="tab">
+      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#FF8A3D" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>
+      <div><b>Task Tracker</b><small>macOS notifications → Claude</small></div>
+    </div>
+    <div class="tb-right">
+      <button type="button" class="btn-ghost" id="analyze" style="height:28px">
+        <span>Analyze</span>
+      </button>
+      <button type="button" class="btn-white" id="collect">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>
+        <span>Collect now</span>
+      </button>
+    </div>
+  </div>
+
+  <aside class="side" aria-label="Sidebar">
+    <nav class="nav" aria-label="Views">
+      <button type="button" class="nav-item" data-view="board" aria-current="page">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="10" rx="1.5"/></svg>
+        Board<span class="n hot" id="open-count"></span>
+      </button>
+      <button type="button" class="nav-item" data-view="sources">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
+        Sources &amp; AI
+      </button>
+      <button type="button" class="nav-item" id="open-onb">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+        Connect apps
+      </button>
+    </nav>
+    <div>
+      <div class="label">Channels <span id="app-count"></span></div>
+      <div id="tree"></div>
+    </div>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+
+  <section class="main">
+    <div id="view-board" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div class="bar">
+        <div class="crumb"><span>Tasks</span><span>/</span><b>Board</b></div>
+        <div id="filters" role="group" aria-label="Filter by app" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+        <span class="right" id="shown-count"></span>
+      </div>
+      <div class="content">
+        <div class="board-wrap"><div class="board" id="board"></div></div>
+        <aside class="detail" aria-label="Task detail" id="detail"></aside>
+      </div>
+    </div>
+
+    <div id="view-sources" class="page" hidden>
+      <h1>Sources &amp; AI <span>— where tasks come from</span></h1>
+      <div class="grid3">
+        <section class="box" aria-labelledby="s1">
+          <h2 id="s1">Notification source</h2>
+          <div id="src-status"></div>
+          <div class="opt dim"><span class="sdot" style="background:var(--text-3)"></span><div class="t"><b>Windows · Linux</b><span>planned</span></div></div>
+          <p>Only messages that showed a notification are seen. Muted threads are not.</p>
+        </section>
+        <section class="box" aria-labelledby="s2">
+          <h2 id="s2">AI provider</h2>
+          <div class="opt sel"><span class="sdot" style="background:var(--green)"></span>
+            <div class="t"><b>Claude Code</b><span>no tools · JSON only</span></div></div>
+          <div class="opt dim"><span class="sdot" style="background:var(--text-3)"></span>
+            <div class="t"><b>Codex</b><span>from the CLI: <span class="mono">task-tracker analyze --provider codex</span></span></div></div>
+        </section>
+      </div>
+      <div id="src-warn"></div>
+      <section class="box" aria-labelledby="s4">
+        <h2 id="s4">Apps</h2>
+        <div style="overflow-x:auto"><table>
+          <thead><tr><th scope="col">App</th><th scope="col">Messages</th><th scope="col">Threads</th><th scope="col">Open</th><th scope="col">Read</th></tr></thead>
+          <tbody id="apps-table"></tbody>
+        </table></div>
+      </section>
+    </div>
+
+    <div class="onb" id="onb" role="dialog" aria-modal="true" aria-labelledby="onb-title" hidden>
+      <div class="onb-card">
+        <div class="onb-step" id="onb-step">step 1 of 1 · first open</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <h2 id="onb-title">Connect your apps <span>— pick whose notifications to read</span></h2>
+          <p>These apps have shown notifications on this Mac. Task Tracker reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
+        </div>
+        <div id="onb-error"></div>
+        <div class="group-h">Chat apps</div>
+        <div class="app-list" id="onb-chat"></div>
+        <div class="group-h">Other apps</div>
+        <div class="app-list" id="onb-other"></div>
+        <div class="field">
+          <label for="onb-names">Your names and handles</label>
+          <input id="onb-names" autocomplete="off" placeholder="e.g. Quang, @quangn">
+          <small>A task is a message that concerns you: a DM, or a message that names or @-mentions you. Messages asking someone else, and group chatter, are skipped.</small>
+        </div>
+        <div class="onb-foot">
+          <span class="note" id="onb-count"></span>
+          <button type="button" class="btn-ghost" id="onb-later">Later</button>
+          <button type="button" class="btn-white" id="onb-go">Start watching</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

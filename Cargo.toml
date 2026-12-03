@@ -2,6 +2,18 @@
 name = "task-tracker"
 version = "0.1.0"
 edition = "2024"
+description = "Pingtask: turns your chat notifications into a task board with AI, locally on your Mac"
+license = "MIT"
+repository = "https://github.com/nnguyenquangg/pingtask"
+homepage = "https://github.com/nnguyenquangg/pingtask"
+readme = "README.md"
+keywords = ["notifications", "tasks", "macos", "claude", "productivity"]
+categories = ["command-line-utilities"]
+publish = false
+
+[[bin]]
+name = "pingtask"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

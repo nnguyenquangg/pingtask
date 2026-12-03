@@ -1,4 +1,4 @@
-// Task Tracker desktop UI: the approved design (design/dashboard.html) on real data.
+// Pingtask desktop UI: the approved design (design/dashboard.html) on real data.
 // Every value from the store is inserted with textContent (h() below); message and task text is
 // other people's and must never become markup.
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Task Tracker",
+  "productName": "Pingtask",
   "version": "0.1.0",
-  "identifier": "dev.personal.task-tracker",
+  "identifier": "io.github.nnguyenquangg.pingtask",
   "build": {
     "frontendDist": "ui"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Task Tracker",
+        "title": "Pingtask",
         "width": 1600,
         "height": 940,
         "minWidth": 960,

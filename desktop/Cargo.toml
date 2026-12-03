@@ -3,6 +3,8 @@ name = "task-tracker-desktop"
 version = "0.1.0"
 edition = "2024"
 publish = false
+description = "Pingtask desktop app (Tauri)"
+license = "MIT"
 
 [dependencies]
 task-tracker = { path = ".." }

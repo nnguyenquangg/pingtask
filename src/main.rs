@@ -11,7 +11,11 @@ use task_tracker::store::{self, Store};
 use task_tracker::{local_today, sanitize};
 
 #[derive(Parser)]
-#[command(version, about = "Turn notifications from the OS into tasks with AI")]
+#[command(
+    name = "pingtask",
+    version,
+    about = "Pingtask: turn chat notifications into tasks with AI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -104,9 +108,7 @@ fn apps_to_read(store: &mut Store, detected: &[DetectedApp]) -> Result<Vec<Strin
             return Ok(apps);
         }
     }
-    eprintln!(
-        "note: no apps chosen yet; reading known chat apps. Run `task-tracker setup` to choose."
-    );
+    eprintln!("note: no apps chosen yet; reading known chat apps. Run `pingtask setup` to choose.");
     Ok(default_choice(detected))
 }
 
@@ -125,7 +127,7 @@ fn save(store: &mut Store, items: &[Notification]) -> Result<()> {
 fn names_hint(store: &Store) -> Result<()> {
     if store.user_names()?.is_empty() {
         eprintln!(
-            "note: your names are not set, so only direct messages and @you count as yours. Run `task-tracker setup`."
+            "note: your names are not set, so only direct messages and @you count as yours. Run `pingtask setup`."
         );
     }
     Ok(())

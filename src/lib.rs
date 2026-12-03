@@ -1,4 +1,4 @@
-//! task-tracker: OS chat notifications → AI-extracted tasks.
+//! Pingtask: OS chat notifications → AI-extracted tasks.
 
 pub mod analyzer;
 pub mod board;

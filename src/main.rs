@@ -204,9 +204,15 @@ fn main() -> Result<()> {
         }
         Command::Watch { provider, interval } => {
             let src = MacosSource::from_env()?;
-            let detected = src.apps()?;
             let mut store = open_store()?;
-            apps_to_read(&mut store, &detected)?;
+            // An unreadable OS store at start (permission not granted yet) does not end the
+            // watch: each cycle retries, and collected messages are still analyzed.
+            match src.apps() {
+                Ok(detected) => {
+                    apps_to_read(&mut store, &detected)?;
+                }
+                Err(e) => eprintln!("collect failed: {e:#}"),
+            }
             names_hint(&store)?;
             loop {
                 // A failed collect (permission revoked, OS DB busy) still lets already

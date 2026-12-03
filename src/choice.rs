@@ -52,7 +52,15 @@ pub fn parse_picks(input: &str, len: usize) -> Option<Vec<usize>> {
                 .map(|n| n - 1)
         })
         .collect();
-    picks.filter(|p| !p.is_empty())
+    picks.filter(|p| !p.is_empty()).map(|mut p| {
+        let mut seen = Vec::new();
+        p.retain(|i| {
+            let new = !seen.contains(i);
+            seen.push(*i);
+            new
+        });
+        p
+    })
 }
 
 /// Every app id `arg` names: a bundle id, or a name as listed ("Teams" names both Teams apps).
@@ -131,14 +139,13 @@ pub fn setup(
     if detected.is_empty() {
         bail!("no app has shown a notification on this Mac yet; run setup again once one has");
     }
-    let rows = app_rows(detected, &current(store, detected)?);
+    let now = current(store, detected)?;
+    let rows = app_rows(detected, &now);
     writeln!(out, "Apps with notifications on this Mac ([x] = read):")?;
     print_apps(out, &rows)?;
-    let kept: Vec<String> = rows
-        .iter()
-        .filter(|(_, on)| *on)
-        .map(|(a, _)| a.app_id.clone())
-        .collect();
+    // Enter keeps the whole current choice, including chat apps turned on before they
+    // ever notified (not in the list).
+    let kept = now;
     let chosen: Vec<String> = loop {
         let answer = ask(
             input,
@@ -209,6 +216,12 @@ pub fn apps(
         }
         chosen = apply(chosen, &on_ids, &off_ids)?;
         store.set_chosen_apps(&chosen)?;
+        for id in &on_ids {
+            writeln!(out, "on:  {}", sanitize(id))?;
+        }
+        for id in &off_ids {
+            writeln!(out, "off: {}", sanitize(id))?;
+        }
         warn_non_chat(out, &on_ids)?;
     } else if saved.is_none() {
         writeln!(
@@ -291,6 +304,7 @@ mod tests {
         assert_eq!(parse_picks("0", 4), None);
         assert_eq!(parse_picks("slack", 4), None);
         assert_eq!(parse_picks(" , ", 4), None);
+        assert_eq!(parse_picks("1 1 2", 4), Some(vec![0, 1]));
     }
 
     #[test]
@@ -327,6 +341,17 @@ mod tests {
         assert_eq!(
             s.chosen_apps().unwrap(),
             Some(vec!["com.microsoft.teams2".to_string()])
+        );
+    }
+
+    #[test]
+    fn setup_enter_keeps_apps_that_never_notified() {
+        let (_d, mut s) = store();
+        s.set_chosen_apps(&["com.vng.zalo".into()]).unwrap();
+        run_setup(&mut s, "\n\n").0.unwrap();
+        assert_eq!(
+            s.chosen_apps().unwrap(),
+            Some(vec!["com.vng.zalo".to_string()])
         );
     }
 

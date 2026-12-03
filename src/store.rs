@@ -393,20 +393,26 @@ impl Store {
     pub fn open_tasks_for_prompt(&self, group_key: &str, limit: usize) -> Result<Vec<OpenTaskRef>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, app_name, channel FROM tasks
-             WHERE status != 'done' AND (group_key = ?2 OR id IN (
+             WHERE id IN (
+               SELECT id FROM tasks WHERE status != 'done' AND group_key = ?2
+               ORDER BY created_at DESC, id DESC LIMIT ?3)
+             OR id IN (
                SELECT id FROM tasks WHERE status != 'done'
-               ORDER BY created_at DESC, id DESC LIMIT ?1))
+               ORDER BY created_at DESC, id DESC LIMIT ?1)
              ORDER BY created_at DESC, id DESC",
         )?;
         let rows = stmt
-            .query_map(params![limit as i64, group_key], |r| {
-                Ok(OpenTaskRef {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    app_name: r.get(2)?,
-                    channel: r.get(3)?,
-                })
-            })?
+            .query_map(
+                params![limit as i64, group_key, THREAD_TASKS_IN_PROMPT],
+                |r| {
+                    Ok(OpenTaskRef {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        app_name: r.get(2)?,
+                        channel: r.get(3)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
@@ -433,8 +439,11 @@ impl Store {
 
     /// App ids the user chose to read; `None` until they chose. A value that does not parse
     /// is reported and treated as not chosen, so `setup` can write a good one.
+    /// An empty list counts as not chosen too: reading nothing is never what was meant.
     pub fn chosen_apps(&self) -> Result<Option<Vec<String>>> {
-        self.json_setting(SETTING_APPS)
+        Ok(self
+            .json_setting::<Vec<String>>(SETTING_APPS)?
+            .filter(|apps| !apps.is_empty()))
     }
 
     fn json_setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
@@ -444,8 +453,10 @@ impl Store {
         match serde_json::from_str(&raw) {
             Ok(v) => Ok(Some(v)),
             Err(e) => {
+                // The kind only: serde's message can quote the stored value.
                 eprintln!(
-                    "warning: ignoring unreadable setting {key:?} ({e}); run `task-tracker setup`"
+                    "warning: ignoring unreadable setting {key:?} ({:?} error); run `task-tracker setup`",
+                    e.classify()
                 );
                 Ok(None)
             }
@@ -661,6 +672,8 @@ impl Store {
 const SETTING_APPS: &str = "apps";
 const SETTING_NAMES: &str = "user_names";
 
+/// A thread's own open tasks shown to the model, newest first; keeps the prompt bounded.
+const THREAD_TASKS_IN_PROMPT: i64 = 100;
 const MAX_NAMES: usize = 20;
 const MAX_NAME_CHARS: usize = 100;
 
@@ -1240,6 +1253,8 @@ mod tests {
     #[test]
     fn unreadable_settings_count_as_unset() {
         let (_d, mut s) = store();
+        s.set_setting("apps", "[]").unwrap();
+        assert_eq!(s.chosen_apps().unwrap(), None);
         s.set_setting("apps", "{not json").unwrap();
         s.set_setting("user_names", "42").unwrap();
         assert_eq!(s.chosen_apps().unwrap(), None);

@@ -93,7 +93,14 @@ pub fn build_prompt(group: &Group, ctx: &PromptContext) -> String {
     let open_tasks: Vec<Value> = ctx
         .open_tasks
         .iter()
-        .map(|t| json!({"id": t.id, "title": t.title, "app": t.app_name, "channel": t.channel}))
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "title": t.title.chars().take(300).collect::<String>(),
+                "app": t.app_name,
+                "channel": t.channel.chars().take(300).collect::<String>(),
+            })
+        })
         .collect();
     let data = json!({
         "user_names": ctx.user_names,

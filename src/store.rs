@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
-use crate::source::{Notification, app_name};
+use crate::source::{Notification, display_name};
 
 pub struct Store {
     conn: Connection,
@@ -52,7 +52,45 @@ pub struct NewTask {
     pub priority: String,
     pub due: Option<String>,
     pub source_message_ids: Vec<i64>,
+    /// Set when the messages belong to an open task the model was shown: they are attached
+    /// to it instead of creating a new task.
+    pub existing_task_id: Option<i64>,
 }
+
+/// An open task as the model is shown it, so follow-ups from any thread can join it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OpenTaskRef {
+    pub id: i64,
+    pub title: String,
+    pub app_name: String,
+    pub channel: String,
+}
+
+/// What one collect stored.
+#[derive(Debug, Default, PartialEq)]
+pub struct Collected {
+    /// New messages that will be analyzed.
+    pub added: usize,
+    /// New notifications that repeat a stored message (same text from another app or a
+    /// second browser notification); stored once, never analyzed.
+    pub duplicates: usize,
+}
+
+/// What saving one thread's reply changed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Saved {
+    pub added: usize,
+    /// Tasks that received messages instead of a new task being created.
+    pub attached: usize,
+}
+
+/// Two notifications with the same text this close together are one message.
+pub const DUPLICATE_WINDOW_SECS: i64 = 120;
+/// Shorter texts ("ok", "thanks") repeat for real, so they are never treated as duplicates.
+pub const DUPLICATE_MIN_CHARS: usize = 8;
+
+/// How many recent open tasks the model sees when deciding whether a message follows up one.
+pub const OPEN_TASKS_IN_PROMPT: usize = 30;
 
 pub fn default_path() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("TT_DB") {
@@ -125,8 +163,10 @@ impl Store {
                collected_at INTEGER NOT NULL,
                analyzed_at INTEGER,
                attempts INTEGER NOT NULL DEFAULT 0,
-               stalls INTEGER NOT NULL DEFAULT 0
+               stalls INTEGER NOT NULL DEFAULT 0,
+               duplicate_of INTEGER
              );
+             CREATE INDEX IF NOT EXISTS messages_delivered ON messages (delivered_at);
              CREATE INDEX IF NOT EXISTS messages_pending ON messages (analyzed_at, group_key);
              CREATE TABLE IF NOT EXISTS tasks (
                id INTEGER PRIMARY KEY,
@@ -141,7 +181,11 @@ impl Store {
                source_message_ids TEXT NOT NULL,
                created_at INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS tasks_group ON tasks (group_key, status);",
+             CREATE INDEX IF NOT EXISTS tasks_group ON tasks (group_key, status);
+             CREATE TABLE IF NOT EXISTS settings (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+             );",
         )?;
         for suffix in ["", "-wal", "-shm"] {
             let mut p = path.as_os_str().to_owned();
@@ -157,17 +201,24 @@ impl Store {
     fn migrate(&mut self) -> Result<()> {
         self.migrate_v0()?;
         // v1 → v2: `stalls` (times a thread stopped a run as "provider unavailable").
-        if !has_column(&self.conn, "stalls")? {
-            let tx = self
-                .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if !has_column(&tx, "stalls")? {
-                tx.execute_batch(
-                    "ALTER TABLE messages ADD COLUMN stalls INTEGER NOT NULL DEFAULT 0;",
-                )?;
-            }
-            tx.commit()?;
+        self.add_column("stalls", "INTEGER NOT NULL DEFAULT 0")?;
+        // v2 → v3: `duplicate_of` (the stored message a repeated notification repeats).
+        self.add_column("duplicate_of", "INTEGER")
+    }
+
+    /// Adds a column to `messages` if missing. The write lock comes first and the check is
+    /// repeated, so two processes opening an old store at once do not both alter it.
+    fn add_column(&mut self, column: &str, decl: &str) -> Result<()> {
+        if has_column(&self.conn, column)? {
+            return Ok(());
         }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !has_column(&tx, column)? {
+            tx.execute_batch(&format!("ALTER TABLE messages ADD COLUMN {column} {decl};"))?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -209,34 +260,72 @@ impl Store {
         Ok(())
     }
 
-    /// Inserts notifications not seen before; returns how many were new.
+    /// Inserts notifications not seen before; returns how many will be analyzed.
     pub fn insert_notifications(&mut self, items: &[Notification]) -> Result<usize> {
-        let tx = self.conn.transaction()?;
-        let mut added = 0;
+        Ok(self.collect(items)?.added)
+    }
+
+    /// Inserts notifications not seen before (by uid). One whose text repeats a stored message
+    /// within `DUPLICATE_WINDOW_SECS` is kept as a duplicate of it and marked analyzed: the
+    /// same chat message often notifies through the app and the browser, sometimes twice.
+    pub fn collect(&mut self, items: &[Notification]) -> Result<Collected> {
+        // IMMEDIATE: the duplicate check and the insert see the same rows when `watch` and
+        // a manual `run` collect at once.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut out = Collected::default();
         {
-            let mut stmt = tx.prepare(
-                "INSERT OR IGNORE INTO messages
-                 (uid, app_id, app_name, title, subtitle, body, thread_key, group_key, delivered_at, collected_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            let mut known = tx.prepare("SELECT 1 FROM messages WHERE uid = ?1")?;
+            let mut original = tx.prepare(
+                "SELECT COALESCE(duplicate_of, id) FROM messages
+                 WHERE delivered_at BETWEEN ?2 - ?3 AND ?2 + ?3 AND trim(body) = ?1
+                 ORDER BY delivered_at, id LIMIT 1",
+            )?;
+            let mut insert = tx.prepare(
+                "INSERT INTO messages
+                 (uid, app_id, app_name, title, subtitle, body, thread_key, group_key, delivered_at,
+                  collected_at, duplicate_of, analyzed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             let t = now();
             for n in items {
-                added += stmt.execute(params![
+                if known.exists(params![n.uid])? {
+                    continue;
+                }
+                let body = n.body.trim();
+                let dup_of: Option<i64> = if body.chars().count() >= DUPLICATE_MIN_CHARS {
+                    original
+                        .query_row(params![body, n.delivered_at, DUPLICATE_WINDOW_SECS], |r| {
+                            r.get(0)
+                        })
+                        .optional()?
+                } else {
+                    None
+                };
+                insert.execute(params![
                     n.uid,
                     n.app_id,
-                    app_name(&n.app_id).unwrap_or("Other"),
+                    display_name(&n.app_id),
                     n.title,
                     n.subtitle,
                     n.body,
                     n.thread_key,
                     group_key(n),
                     n.delivered_at,
-                    t
+                    t,
+                    dup_of,
+                    dup_of.map(|_| t)
                 ])?;
+                if dup_of.is_some() {
+                    out.duplicates += 1;
+                } else {
+                    out.added += 1;
+                }
             }
         }
         tx.commit()?;
-        Ok(added)
+        Ok(out)
     }
 
     pub fn message_count(&self) -> Result<i64> {
@@ -285,9 +374,72 @@ impl Store {
         Ok(groups)
     }
 
-    /// Titles of open tasks already extracted from this thread.
-    pub fn open_task_titles(&self, group_key: &str) -> Result<Vec<String>> {
-        titles_in(&self.conn, group_key)
+    /// The most recently created open tasks of every thread, newest first.
+    pub fn recent_open_tasks(&self, limit: usize) -> Result<Vec<OpenTaskRef>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, app_name, channel FROM tasks WHERE status != 'done'
+             ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(OpenTaskRef {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    app_name: r.get(2)?,
+                    channel: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// App ids the user chose to read; `None` until they chose.
+    pub fn chosen_apps(&self) -> Result<Option<Vec<String>>> {
+        self.setting(SETTING_APPS)?
+            .map(|v| serde_json::from_str(&v).context("bad app choice in settings"))
+            .transpose()
+    }
+
+    pub fn set_chosen_apps(&mut self, apps: &[String]) -> Result<()> {
+        self.set_setting(SETTING_APPS, &serde_json::to_string(apps)?)
+    }
+
+    /// The user's names and handles, so the model can tell which messages concern them.
+    pub fn user_names(&self) -> Result<Vec<String>> {
+        Ok(self
+            .setting(SETTING_NAMES)?
+            .map(|v| serde_json::from_str(&v).context("bad names in settings"))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_user_names(&mut self, names: &[String]) -> Result<()> {
+        let clean: Vec<String> = names
+            .iter()
+            .map(|n| crate::sanitize(n))
+            .filter(|n| !n.is_empty())
+            .collect();
+        self.set_setting(SETTING_NAMES, &serde_json::to_string(&clean)?)
     }
 
     /// Counts one failed provider call against these messages.
@@ -341,7 +493,16 @@ impl Store {
     /// Tasks whose title equals an open task of the same thread (case-insensitive) are skipped.
     /// If another process already analyzed any of these messages meanwhile, nothing is saved.
     /// Returns how many tasks were added.
-    pub fn save_group_result(&mut self, group: &Group, tasks: &[NewTask]) -> Result<usize> {
+    ///
+    /// A task naming `existing_task_id` attaches its messages to that task instead, but only
+    /// when the id is in `shown` (the open tasks the model was given) and the task is still
+    /// open: the model cannot touch any other task.
+    pub fn save_group_result(
+        &mut self,
+        group: &Group,
+        tasks: &[NewTask],
+        shown: &[i64],
+    ) -> Result<Saved> {
         let first = group
             .messages
             .first()
@@ -366,7 +527,7 @@ impl Store {
                     .optional()?
                     .unwrap_or(false);
                 if !pending {
-                    return Ok(0);
+                    return Ok(Saved::default());
                 }
             }
         }
@@ -375,15 +536,9 @@ impl Store {
             .map(|t| t.to_lowercase())
             .collect();
         let t = now();
-        let mut added = 0;
+        let mut out = Saved::default();
         let mut seen = existing;
         for task in tasks {
-            let title = crate::sanitize(&task.title);
-            let title = title.as_str();
-            if title.is_empty() || seen.contains(&title.to_lowercase()) {
-                continue;
-            }
-            seen.push(title.to_lowercase());
             // Keep only ids that belong to this group: the model may echo ids it was not given.
             let ids: Vec<i64> = task
                 .source_message_ids
@@ -396,6 +551,18 @@ impl Store {
             } else {
                 ids
             };
+            if let Some(target) = task.existing_task_id.filter(|id| shown.contains(id))
+                && attach(&tx, target, &ids)?
+            {
+                out.attached += 1;
+                continue;
+            }
+            let title = crate::sanitize(&task.title);
+            let title = title.as_str();
+            if title.is_empty() || seen.contains(&title.to_lowercase()) {
+                continue;
+            }
+            seen.push(title.to_lowercase());
             tx.execute(
                 "INSERT INTO tasks (group_key, app_name, channel, title, detail, priority, due, status, source_message_ids, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo', ?8, ?9)",
@@ -411,7 +578,7 @@ impl Store {
                     t
                 ],
             )?;
-            added += 1;
+            out.added += 1;
         }
         {
             let mut stmt = tx.prepare("UPDATE messages SET analyzed_at = ?1 WHERE id = ?2")?;
@@ -420,7 +587,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(added)
+        Ok(out)
     }
 
     /// Open tasks (not done), newest first.
@@ -449,6 +616,34 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(tasks)
     }
+}
+
+const SETTING_APPS: &str = "apps";
+const SETTING_NAMES: &str = "user_names";
+
+/// Adds message ids to an open task's sources; false when the task is gone or done.
+fn attach(conn: &Connection, task_id: i64, ids: &[i64]) -> Result<bool> {
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT source_message_ids FROM tasks WHERE id = ?1 AND status != 'done'",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    let mut all: Vec<i64> = serde_json::from_str(&current).unwrap_or_default();
+    for id in ids {
+        if !all.contains(id) {
+            all.push(*id);
+        }
+    }
+    conn.execute(
+        "UPDATE tasks SET source_message_ids = ?1 WHERE id = ?2",
+        params![serde_json::to_string(&all)?, task_id],
+    )?;
+    Ok(true)
 }
 
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {
@@ -558,16 +753,23 @@ mod tests {
             priority: "HIGH".into(),
             due: Some("2026-12-05".into()),
             source_message_ids: vec![g.messages[0].id, 999],
+            existing_task_id: None,
         };
-        assert_eq!(s.save_group_result(&g, &[t("Review PR 12")]).unwrap(), 1);
+        assert_eq!(
+            s.save_group_result(&g, &[t("Review PR 12")], &[])
+                .unwrap()
+                .added,
+            1
+        );
         assert!(s.pending_groups().unwrap().is_empty());
 
         s.insert_notifications(&[note("b", "T1", "and PR 13", 2)])
             .unwrap();
         let g2 = s.pending_groups().unwrap().remove(0);
         assert_eq!(
-            s.save_group_result(&g2, &[t("review pr 12"), t("Review PR 13")])
-                .unwrap(),
+            s.save_group_result(&g2, &[t("review pr 12"), t("Review PR 13")], &[])
+                .unwrap()
+                .added,
             1
         );
         let tasks = s.open_tasks().unwrap();
@@ -587,7 +789,7 @@ mod tests {
         s.insert_notifications(&[note("a", "T1", "lol", 1)])
             .unwrap();
         let g = s.pending_groups().unwrap().remove(0);
-        assert_eq!(s.save_group_result(&g, &[]).unwrap(), 0);
+        assert_eq!(s.save_group_result(&g, &[], &[]).unwrap(), Saved::default());
         assert!(s.pending_groups().unwrap().is_empty());
         assert!(s.open_tasks().unwrap().is_empty());
     }
@@ -599,6 +801,7 @@ mod tests {
             priority: "medium".into(),
             due: due.map(Into::into),
             source_message_ids: vec![],
+            existing_task_id: None,
         }
     }
 
@@ -612,11 +815,16 @@ mod tests {
         // both processes picked up the same pending group
         let ga = a.pending_groups().unwrap().remove(0);
         let gb = b.pending_groups().unwrap().remove(0);
-        assert_eq!(a.save_group_result(&ga, &[task("Do X", None)]).unwrap(), 1);
         assert_eq!(
-            b.save_group_result(&gb, &[task("Do X again", None)])
+            a.save_group_result(&ga, &[task("Do X", None)], &[])
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(
+            b.save_group_result(&gb, &[task("Do X again", None)], &[])
                 .unwrap(),
-            0
+            Saved::default()
         );
         assert_eq!(a.open_tasks().unwrap().len(), 1);
     }
@@ -672,6 +880,7 @@ mod tests {
                 task("B", Some("2026-13-01")),
                 task("C", Some("2026-12-05")),
             ],
+            &[],
         )
         .unwrap();
         let mut dues: Vec<_> = s
@@ -724,7 +933,7 @@ mod tests {
         let mut s = Store::open(&path).unwrap();
         let key = "com.hnc.discord\u{1f}thread\u{1f}9";
         assert_eq!(s.open_tasks().unwrap()[0].group_key, key);
-        assert_eq!(s.open_task_titles(key).unwrap(), vec!["Reply Bob"]);
+        assert_eq!(titles_in(&s.conn, key).unwrap(), vec!["Reply Bob"]);
         // a new message of the same thread lands in the same group and sees the old task
         s.insert_notifications(&[Notification {
             uid: "v".into(),
@@ -747,5 +956,183 @@ mod tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&d.path().join("sub")), 0o700);
         assert_eq!(mode(&d.path().join("sub/store.db")), 0o600);
+    }
+
+    fn note_from(uid: &str, app: &str, body: &str, at: i64) -> Notification {
+        Notification {
+            app_id: app.into(),
+            ..note(uid, &format!("T-{app}"), body, at)
+        }
+    }
+
+    #[test]
+    fn same_message_from_app_and_browser_is_kept_once() {
+        let (_d, mut s) = store();
+        let msg = "a cho e xin link với nha";
+        let c = s
+            .collect(&[
+                note_from("a", "com.hplix.app", msg, 1000),
+                note_from("b", "company.thebrowser.dia", msg, 998),
+                note_from("c", "company.thebrowser.dia", &format!(" {msg} "), 1001),
+            ])
+            .unwrap();
+        assert_eq!(
+            c,
+            Collected {
+                added: 1,
+                duplicates: 2
+            }
+        );
+        assert_eq!(s.pending_groups().unwrap().len(), 1);
+        // a later collect sees the uids and counts nothing again
+        let again = s
+            .collect(&[note_from("b", "company.thebrowser.dia", msg, 998)])
+            .unwrap();
+        assert_eq!(again, Collected::default());
+    }
+
+    #[test]
+    fn short_or_distant_repeats_are_real_messages() {
+        let (_d, mut s) = store();
+        let c = s
+            .collect(&[
+                note_from("a", "com.hplix.app", "ok", 1000),
+                note_from("b", "company.thebrowser.dia", "ok", 1000),
+                note_from("c", "com.hplix.app", "please check the build", 1000),
+                note_from("d", "com.hplix.app", "please check the build", 1000 + 600),
+            ])
+            .unwrap();
+        assert_eq!(
+            c,
+            Collected {
+                added: 4,
+                duplicates: 0
+            }
+        );
+    }
+
+    #[test]
+    fn follow_up_attaches_to_a_shown_open_task_only() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("a", "T1", "review PR 12", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Review PR 12", None)], &[])
+            .unwrap();
+        let first = s.recent_open_tasks(10).unwrap()[0].clone();
+
+        s.insert_notifications(&[note("b", "T2", "ping on PR 12", 2)])
+            .unwrap();
+        let g2 = s.pending_groups().unwrap().remove(0);
+        let follow = NewTask {
+            existing_task_id: Some(first.id),
+            ..task("Review PR 12", None)
+        };
+        // an id the model was not shown never attaches: it becomes a new task instead
+        let unshown = NewTask {
+            existing_task_id: Some(999),
+            ..task("Review PR 14", None)
+        };
+        assert_eq!(
+            s.save_group_result(&g2, &[follow], &[first.id]).unwrap(),
+            Saved {
+                added: 0,
+                attached: 1
+            }
+        );
+        let t = &s.open_tasks().unwrap()[0];
+        assert_eq!(
+            t.source_message_ids,
+            vec![g.messages[0].id, g2.messages[0].id]
+        );
+        assert_eq!(s.open_tasks().unwrap().len(), 1);
+
+        s.insert_notifications(&[note("c", "T3", "and PR 14 please", 3)])
+            .unwrap();
+        let g3 = s.pending_groups().unwrap().remove(0);
+        assert_eq!(
+            s.save_group_result(&g3, &[unshown], &[first.id]).unwrap(),
+            Saved {
+                added: 1,
+                attached: 0
+            }
+        );
+    }
+
+    #[test]
+    fn follow_up_to_a_done_task_creates_a_new_one() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("a", "T1", "review PR 12", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Review PR 12", None)], &[])
+            .unwrap();
+        let id = s.recent_open_tasks(10).unwrap()[0].id;
+        s.conn
+            .execute(
+                "UPDATE tasks SET status = 'done' WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+        s.insert_notifications(&[note("b", "T1", "PR 12 again?", 2)])
+            .unwrap();
+        let g2 = s.pending_groups().unwrap().remove(0);
+        let follow = NewTask {
+            existing_task_id: Some(id),
+            ..task("Review PR 12", None)
+        };
+        assert_eq!(
+            s.save_group_result(&g2, &[follow], &[id]).unwrap(),
+            Saved {
+                added: 1,
+                attached: 0
+            }
+        );
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let (_d, mut s) = store();
+        assert_eq!(s.chosen_apps().unwrap(), None);
+        assert!(s.user_names().unwrap().is_empty());
+        s.set_chosen_apps(&["com.hplix.app".into()]).unwrap();
+        s.set_user_names(&[" Quang ".into(), "".into(), "@quang\u{1b}[31m".into()])
+            .unwrap();
+        assert_eq!(
+            s.chosen_apps().unwrap(),
+            Some(vec!["com.hplix.app".to_string()])
+        );
+        assert_eq!(s.user_names().unwrap(), vec!["Quang", "@quang[31m"]);
+    }
+
+    #[test]
+    fn v2_store_gains_duplicate_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, uid TEXT NOT NULL UNIQUE, app_id TEXT NOT NULL,
+                   app_name TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, body TEXT NOT NULL,
+                   thread_key TEXT NOT NULL, group_key TEXT NOT NULL, delivered_at INTEGER NOT NULL,
+                   collected_at INTEGER NOT NULL, analyzed_at INTEGER,
+                   attempts INTEGER NOT NULL DEFAULT 0, stalls INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO messages VALUES (1,'u','com.hplix.app','Hplix','Ly','','please push this today',
+                   '','k',1000,1,NULL,0,0);",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        Store::open(&path).unwrap();
+        let c = s
+            .collect(&[note_from(
+                "x",
+                "company.thebrowser.dia",
+                "please push this today",
+                1010,
+            )])
+            .unwrap();
+        assert_eq!(c.duplicates, 1);
+        assert_eq!(s.pending_groups().unwrap().len(), 1);
     }
 }

@@ -41,6 +41,41 @@
   svg { flex: none; }
   [hidden] { display: none !important; }
 
+  /* onboarding: shown when the app opens until apps are connected */
+  .onb { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px;
+    background: rgba(9,9,10,.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .onb-card { width: min(640px, 100%); max-height: 100%; overflow-y: auto; background: var(--pane); border: 1px solid var(--line-2); border-radius: 14px;
+    box-shadow: 0 30px 80px -10px rgba(0,0,0,.7); padding: 24px; display: flex; flex-direction: column; gap: 18px; }
+  .onb-card > * { flex: none; }
+  .onb-step { font: 11px var(--mono); color: var(--orange); }
+  .onb h2 { font-size: 26px; font-weight: 600; letter-spacing: -.03em; line-height: 1.15; }
+  .onb h2 span { color: var(--text-3); }
+  .onb p { color: var(--text-2); line-height: 1.55; }
+  .app-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .app-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; }
+  .app-row + .app-row { border-top: 1px solid var(--line); }
+  .app-row:hover { background: var(--hover); }
+  .app-row .t b { display: block; font-weight: 500; } .app-row .t span { font: 11px var(--mono); color: var(--text-3); }
+  .app-row .cnt { margin-left: auto; font: 11px var(--mono); color: var(--text-3); }
+  .app-row input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .tog { width: 30px; height: 18px; border-radius: 99px; background: var(--line-2); position: relative; flex: none; transition: background .15s; }
+  .tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 99px; background: #fff; transition: left .15s; }
+  .app-row input:checked + .tog { background: var(--orange); }
+  .app-row input:checked + .tog::after { left: 14px; }
+  .app-row input:focus-visible + .tog { outline: 1.5px solid var(--orange); outline-offset: 2px; }
+  .group-h { font: 500 10.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); padding: 0 2px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-weight: 500; }
+  .field input { height: 36px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--raise); padding: 0 12px; outline: none; }
+  .field input:focus { border-color: rgba(255,138,61,.6); }
+  .field small { color: var(--text-3); font-size: 12px; line-height: 1.5; }
+  .onb-foot { display: flex; align-items: center; gap: 10px; position: sticky; bottom: -24px; margin: 0 -24px -24px; padding: 14px 24px 20px; background: var(--pane); border-top: 1px solid var(--line); }
+  .onb-foot .note { color: var(--text-3); font: 11px var(--mono); margin-right: auto; }
+  .btn-ghost { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); color: var(--text-2); }
+  .btn-ghost:hover { color: var(--text); }
+  .onb .btn-white { height: 32px; padding: 0 14px; }
+  .window { position: relative; }
+
   .stage { position: relative; z-index: 1; padding: 28px clamp(12px, 3vw, 40px) 40px; display: flex; flex-direction: column; gap: 18px; align-items: center; }
   .eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font: 12px var(--mono); }
   .live-dot { width: 7px; height: 7px; border-radius: 99px; background: var(--green); box-shadow: 0 0 10px var(--green); }
@@ -208,6 +243,10 @@
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
           Sources &amp; AI
         </button>
+        <button type="button" class="nav-item" id="open-onb">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+          Connect apps
+        </button>
       </nav>
       <div>
         <div class="label">Channels <span>5</span></div>
@@ -276,6 +315,30 @@ TT-28  <span class="g">done</span>      teams     Send invoice details to financ
             <tbody id="apps-table"></tbody>
           </table></div>
         </section>
+      </div>
+
+      <div class="onb" id="onb" role="dialog" aria-modal="true" aria-labelledby="onb-title">
+        <div class="onb-card">
+          <div class="onb-step">step 1 of 1 · first open</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <h2 id="onb-title">Connect your apps <span>— pick whose notifications to read</span></h2>
+            <p>These apps have shown notifications on this Mac. Task Tracker reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
+          </div>
+          <div class="group-h">Chat apps</div>
+          <div class="app-list" id="onb-chat"></div>
+          <div class="group-h">Other apps</div>
+          <div class="app-list" id="onb-other"></div>
+          <div class="field">
+            <label for="onb-names">Your names and handles</label>
+            <input id="onb-names" value="Quang, @quangn" autocomplete="off">
+            <small>A task is a message that concerns you: a DM, or a message that names or @-mentions you. Messages asking someone else, and group chatter, are skipped.</small>
+          </div>
+          <div class="onb-foot">
+            <span class="note" id="onb-count"></span>
+            <button type="button" class="btn-ghost" id="onb-later">Later</button>
+            <button type="button" class="btn-white" id="onb-go">Start watching</button>
+          </div>
+        </div>
       </div>
 
       <div id="view-inbox" class="page" hidden>
@@ -448,8 +511,39 @@ document.getElementById('collect').addEventListener('click', (e) => {
   const b = e.currentTarget, label = b.querySelector('span'); b.disabled = true; label.textContent = 'Collecting…';
   setTimeout(() => { b.disabled = false; label.textContent = 'Collect now'; }, 1200);
 });
+// Apps as `task-tracker apps` lists them on a real Mac (sample counts).
+const DETECTED = [
+  ['company.thebrowser.dia', 'Browser (Dia)', 100, true, 'Google Chat, Hplix web'],
+  ['com.tinyspeck.slackmacgap', 'Slack', 39, true],
+  ['com.hplix.app', 'Hplix', 20, true],
+  ['com.microsoft.teams2', 'Teams', 14, true],
+  ['com.hnc.discord', 'Discord', 3, true],
+  ['dev.warp.warp-stable', 'Warp', 1, false],
+  ['com.apple.passwords', 'Passwords', 1, false]
+];
+function renderOnboarding() {
+  const row = ([id, name, n, chat, hint]) => h('label', { class: 'app-row' },
+    h('input', { type: 'checkbox', checked: chat, 'data-app': id, onchange: countOnb }), h('span', { class: 'tog', 'aria-hidden': 'true' }),
+    h('div', { class: 't' }, h('b', {}, name), h('span', {}, hint ? `${id} · ${hint}` : id)),
+    h('span', { class: 'cnt' }, `${n} notifications`));
+  document.getElementById('onb-chat').replaceChildren(...DETECTED.filter((a) => a[3]).map(row));
+  document.getElementById('onb-other').replaceChildren(...DETECTED.filter((a) => !a[3]).map(row));
+  countOnb();
+}
+function countOnb() {
+  const n = document.querySelectorAll('#onb [data-app]:checked').length;
+  document.getElementById('onb-count').textContent = `${n} of ${DETECTED.length} apps on`;
+}
+const onb = document.getElementById('onb');
+const closeOnb = () => { onb.hidden = true; document.getElementById('collect').focus(); };
+document.getElementById('onb-go').addEventListener('click', closeOnb);
+document.getElementById('onb-later').addEventListener('click', closeOnb);
+document.getElementById('open-onb').addEventListener('click', () => { onb.hidden = false; document.getElementById('onb-go').focus(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !onb.hidden) closeOnb(); });
+renderOnboarding();
 renderAppsTable();
 render();
+document.getElementById('onb-go').focus();
 </script>
 </body>
 </html>

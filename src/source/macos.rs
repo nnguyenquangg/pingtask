@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OpenFlags};
 
-use super::{Notification, Source, app_name};
+use super::{DetectedApp, Notification, Source};
 
 /// Seconds between 1970-01-01 and 2001-01-01 (Core Data reference date).
 const CORE_DATA_EPOCH: i64 = 978_307_200;
@@ -18,6 +18,21 @@ pub struct MacosSource {
 }
 
 impl MacosSource {
+    fn connect(&self) -> rusqlite::Result<Connection> {
+        Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+
+    fn unreadable(&self) -> String {
+        format!(
+            "cannot read the macOS notification database at {}. Grant Full Disk Access to \
+             the app running task-tracker (System Settings → Privacy & Security → Full Disk Access)",
+            self.db_path.display()
+        )
+    }
+
     /// `TT_NOTIF_DB` overrides the default location (used by tests).
     pub fn from_env() -> Result<Self> {
         let db_path = match std::env::var_os("TT_NOTIF_DB") {
@@ -31,12 +46,29 @@ impl MacosSource {
 }
 
 impl Source for MacosSource {
-    fn read(&self) -> Result<Vec<Notification>> {
-        let open = || -> rusqlite::Result<Vec<RawRecord>> {
-            let conn = Connection::open_with_flags(
-                &self.db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    fn apps(&self) -> Result<Vec<DetectedApp>> {
+        let query = || -> rusqlite::Result<Vec<DetectedApp>> {
+            let conn = self.connect()?;
+            let mut stmt = conn.prepare(
+                "SELECT a.identifier, COUNT(r.rec_id) AS n
+                 FROM app a JOIN record r ON r.app_id = a.app_id
+                 WHERE a.identifier IS NOT NULL
+                 GROUP BY a.identifier ORDER BY n DESC, a.identifier",
             )?;
+            stmt.query_map([], |row| {
+                Ok(DetectedApp {
+                    app_id: row.get(0)?,
+                    notifications: row.get(1)?,
+                })
+            })?
+            .collect()
+        };
+        query().with_context(|| self.unreadable())
+    }
+
+    fn read(&self, apps: &[String]) -> Result<Vec<Notification>> {
+        let open = || -> rusqlite::Result<Vec<RawRecord>> {
+            let conn = self.connect()?;
             let mut stmt = conn.prepare(
                 "SELECT a.identifier, r.uuid, r.data, COALESCE(r.delivered_date, r.request_date, 0)
                  FROM record r JOIN app a ON a.app_id = r.app_id
@@ -47,17 +79,11 @@ impl Source for MacosSource {
             })?
             .collect()
         };
-        let rows = open().with_context(|| {
-            format!(
-                "cannot read the macOS notification database at {}. Grant Full Disk Access to \
-                 the app running task-tracker (System Settings → Privacy & Security → Full Disk Access)",
-                self.db_path.display()
-            )
-        })?;
+        let rows = open().with_context(|| self.unreadable())?;
 
         let mut out = Vec::new();
         for (app_id, uuid, data, delivered) in rows {
-            if app_name(&app_id).is_none() {
+            if !apps.contains(&app_id) {
                 continue;
             }
             // A record whose plist does not parse is skipped, not fatal: one bad row must not
@@ -167,7 +193,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_chat_apps_and_skips_others() {
+    fn reads_chosen_apps_and_skips_others() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
         let c = fixture::create(&path);
@@ -202,8 +228,14 @@ mod tests {
             1.0,
         );
 
-        let got = MacosSource { db_path: path }.read().unwrap();
+        let src = MacosSource { db_path: path };
+        let detected = src.apps().unwrap();
+        assert_eq!(detected.len(), 3);
+        let chosen = crate::source::default_choice(&detected);
+        assert_eq!(chosen.len(), 2, "passwords is not a chat app");
+        let got = src.read(&chosen).unwrap();
         assert_eq!(got.len(), 2);
+        assert_eq!(src.read(&["com.apple.passwords".into()]).unwrap().len(), 1);
         let slack = got
             .iter()
             .find(|n| n.app_id == "com.tinyspeck.slackmacgap")
@@ -231,11 +263,22 @@ mod tests {
             817_733_900.0,
         );
         let src = MacosSource { db_path: path };
+        let apps = vec!["com.hnc.discord".to_string()];
         let mut store = crate::store::Store::open(&dir.path().join("store.db")).unwrap();
-        assert_eq!(store.insert_notifications(&src.read().unwrap()).unwrap(), 1);
+        assert_eq!(
+            store
+                .insert_notifications(&src.read(&apps).unwrap())
+                .unwrap(),
+            1
+        );
         fixture::remove(&c, 7);
-        assert!(src.read().unwrap().is_empty());
-        assert_eq!(store.insert_notifications(&src.read().unwrap()).unwrap(), 0);
+        assert!(src.read(&apps).unwrap().is_empty());
+        assert_eq!(
+            store
+                .insert_notifications(&src.read(&apps).unwrap())
+                .unwrap(),
+            0
+        );
         assert_eq!(store.message_count().unwrap(), 1);
     }
 
@@ -244,7 +287,7 @@ mod tests {
         let err = MacosSource {
             db_path: "/nonexistent/dir/db".into(),
         }
-        .read()
+        .read(&[])
         .unwrap_err();
         assert!(format!("{err:#}").contains("Full Disk Access"));
     }

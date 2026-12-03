@@ -919,10 +919,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("s.db")).unwrap();
         store
-            .set_user_names(&["Quang".into(), "@quangn".into()])
+            .set_user_names(&["Alex".into(), "@alex".into()])
             .unwrap();
         store
-            .insert_notifications(&[note("a", "T1", "@quangn review PR 12 pls")])
+            .insert_notifications(&[note("a", "T1", "@alex review PR 12 pls")])
             .unwrap();
         let fake = Fake {
             replies: RefCell::new(vec![
@@ -945,7 +945,7 @@ mod tests {
         assert_eq!((report.tasks_added, report.tasks_updated), (0, 1));
         let p = &fake.prompts.borrow()[0];
         let data = p.split("DATA:\n").nth(1).unwrap();
-        assert!(data.contains("\"user_names\":[\"Quang\",\"@quangn\"]"));
+        assert!(data.contains("\"user_names\":[\"Alex\",\"@alex\"]"));
         assert!(p.contains("A message asking someone else by name"));
         let tasks = store.open_tasks().unwrap();
         assert_eq!(tasks.len(), 1);
@@ -957,7 +957,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("s.db")).unwrap();
         store
-            .insert_notifications(&[note("a", "T1", "Huy deploy staging giúp anh")])
+            .insert_notifications(&[note("a", "T1", "Sam deploy staging giúp anh")])
             .unwrap();
         let fake = Fake {
             replies: RefCell::new(vec![Ok(json!({"tasks": []})), Ok(json!({"tasks": []}))]),
@@ -976,7 +976,7 @@ mod tests {
             serde_json::from_str(prompts[1].split("DATA:\n").nth(1).unwrap().trim()).unwrap();
         assert_eq!(
             second["earlier_messages"][0]["body"],
-            "Huy deploy staging giúp anh"
+            "Sam deploy staging giúp anh"
         );
         assert_eq!(second["earlier_messages"].as_array().unwrap().len(), 1);
         assert_eq!(second["messages"][0]["body"], "ok xong chưa em?");

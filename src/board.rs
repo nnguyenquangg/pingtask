@@ -329,7 +329,7 @@ mod tests {
         Notification {
             uid: uid.into(),
             app_id: app.into(),
-            title: "Minh".into(),
+            title: "Maya".into(),
             subtitle: "#release".into(),
             body: body.into(),
             thread_key: "t".into(),
@@ -384,7 +384,7 @@ mod tests {
             &db,
             &fake(),
             &[PW.into(), PW.into(), "com.vng.zalo".into()],
-            &["Quang".into(), " ".into()],
+            &["Alex".into(), " ".into()],
         )
         .unwrap();
         let store = Store::open(&db).unwrap();
@@ -392,7 +392,7 @@ mod tests {
             store.chosen_apps().unwrap(),
             Some(vec![PW.to_string(), "com.vng.zalo".to_string()])
         );
-        assert_eq!(store.user_names().unwrap(), vec!["Quang".to_string()]);
+        assert_eq!(store.user_names().unwrap(), vec!["Alex".to_string()]);
         let c = connect(&db, &fake()).unwrap();
         assert!(c.chosen);
         let zalo = c.apps.iter().find(|a| a.app_id == "com.vng.zalo").unwrap();

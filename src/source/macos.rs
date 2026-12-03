@@ -214,7 +214,7 @@ mod tests {
             "com.hnc.discord",
             2,
             &[
-                ("titl", "\u{2068}Trang\u{2069} (\u{2068}Group\u{2069})"),
+                ("titl", "\u{2068}Jordan\u{2069} (\u{2068}Group\u{2069})"),
                 ("body", "deploy ok?"),
                 ("thre", "123"),
             ],
@@ -247,7 +247,7 @@ mod tests {
         // 817733907 s after 2001-01-01 = 2026-11-30T12:18:27Z (date -u -r 1796041107)
         assert_eq!(slack.delivered_at, 1_796_041_107);
         let discord = got.iter().find(|n| n.app_id == "com.hnc.discord").unwrap();
-        assert_eq!(discord.title, "Trang (Group)");
+        assert_eq!(discord.title, "Jordan (Group)");
     }
 
     #[test]

@@ -1363,7 +1363,7 @@ mod tests {
         let msg = "a cho e xin link với nha";
         let c = s
             .collect(&[
-                note_from("a", "com.hplix.app", msg, 1000),
+                note_from("a", "com.example.chat", msg, 1000),
                 note_from("b", "company.thebrowser.dia", msg, 998),
                 note_from("c", "company.thebrowser.dia", &format!(" {msg} "), 1001),
             ])
@@ -1388,10 +1388,15 @@ mod tests {
         let (_d, mut s) = store();
         let c = s
             .collect(&[
-                note_from("a", "com.hplix.app", "ok", 1000),
+                note_from("a", "com.example.chat", "ok", 1000),
                 note_from("b", "company.thebrowser.dia", "ok", 1000),
-                note_from("c", "com.hplix.app", "please check the build", 1000),
-                note_from("d", "com.hplix.app", "please check the build", 1000 + 600),
+                note_from("c", "com.example.chat", "please check the build", 1000),
+                note_from(
+                    "d",
+                    "com.example.chat",
+                    "please check the build",
+                    1000 + 600,
+                ),
             ])
             .unwrap();
         assert_eq!(
@@ -1487,14 +1492,14 @@ mod tests {
         let (_d, mut s) = store();
         assert_eq!(s.chosen_apps().unwrap(), None);
         assert!(s.user_names().unwrap().is_empty());
-        s.set_chosen_apps(&["com.hplix.app".into()]).unwrap();
-        s.set_user_names(&[" Quang ".into(), "".into(), "@quang\u{1b}[31m".into()])
+        s.set_chosen_apps(&["com.example.chat".into()]).unwrap();
+        s.set_user_names(&[" Alex ".into(), "".into(), "@alex\u{1b}[31m".into()])
             .unwrap();
         assert_eq!(
             s.chosen_apps().unwrap(),
-            Some(vec!["com.hplix.app".to_string()])
+            Some(vec!["com.example.chat".to_string()])
         );
-        assert_eq!(s.user_names().unwrap(), vec!["Quang", "@quang[31m"]);
+        assert_eq!(s.user_names().unwrap(), vec!["Alex", "@alex[31m"]);
     }
 
     #[test]
@@ -1509,7 +1514,7 @@ mod tests {
                    thread_key TEXT NOT NULL, group_key TEXT NOT NULL, delivered_at INTEGER NOT NULL,
                    collected_at INTEGER NOT NULL, analyzed_at INTEGER,
                    attempts INTEGER NOT NULL DEFAULT 0, stalls INTEGER NOT NULL DEFAULT 0);
-                 INSERT INTO messages VALUES (1,'u','com.hplix.app','Hplix','Ly','','please push this today',
+                 INSERT INTO messages VALUES (1,'u','com.example.chat','Chat','Leo','','please push this today',
                    '','k',1000,1,NULL,0,0);",
             )
             .unwrap();
@@ -1702,7 +1707,7 @@ mod tests {
             .unwrap();
         let g = s.pending_groups().unwrap().remove(0);
         let first = NewTask {
-            detail: "Lan asked\n- Make the report".into(),
+            detail: "Priya asked\n- Make the report".into(),
             ..task("Make the Nov report", None)
         };
         s.save_group_result(&g, &[first], &[]).unwrap();
@@ -1711,7 +1716,7 @@ mod tests {
             .unwrap();
         let g2 = s.pending_groups().unwrap().remove(0);
         let more = NewTask {
-            detail: "Lan asked\n- Make the report\n- Add Q4 numbers".into(),
+            detail: "Priya asked\n- Make the report\n- Add Q4 numbers".into(),
             existing_task_id: Some(id),
             ..task("Make the Nov report", None)
         };
@@ -1721,7 +1726,7 @@ mod tests {
         );
         assert_eq!(
             s.open_tasks().unwrap()[0].detail,
-            "Lan asked\n- Make the report\n- Add Q4 numbers"
+            "Priya asked\n- Make the report\n- Add Q4 numbers"
         );
         s.insert_notifications(&[note("c", "T1", "thanks", 3)])
             .unwrap();
@@ -1732,7 +1737,7 @@ mod tests {
         };
         s.save_group_result(&g3, &[same], &[id]).unwrap();
         let t = &s.open_tasks().unwrap()[0];
-        assert_eq!(t.detail, "Lan asked\n- Make the report\n- Add Q4 numbers");
+        assert_eq!(t.detail, "Priya asked\n- Make the report\n- Add Q4 numbers");
         assert_eq!(t.source_message_ids.len(), 3);
         assert_eq!(s.open_tasks().unwrap().len(), 1);
     }
@@ -1754,22 +1759,22 @@ mod tests {
 
     #[test]
     fn a_rewrite_never_drops_a_step() {
-        let old = "Lan asked\n- Make the report\n- Add Q4 numbers";
+        let old = "Priya asked\n- Make the report\n- Add Q4 numbers";
         // full rewrite with the new step: taken as is
         assert_eq!(
             merge_detail(
                 old,
-                "Lan asked (Teams)\n- Make the report\n- Add Q4 numbers\n- Send PDF"
+                "Priya asked (Teams)\n- Make the report\n- Add Q4 numbers\n- Send PDF"
             ),
-            "Lan asked (Teams)\n- Make the report\n- Add Q4 numbers\n- Send PDF"
+            "Priya asked (Teams)\n- Make the report\n- Add Q4 numbers\n- Send PDF"
         );
         // only the new part: old kept, new step added under it
         assert_eq!(
             merge_detail(old, "- Send PDF"),
-            "Lan asked\n- Make the report\n- Add Q4 numbers\n- Send PDF"
+            "Priya asked\n- Make the report\n- Add Q4 numbers\n- Send PDF"
         );
         // shorter garbled rewrite with nothing new: old kept
-        assert_eq!(merge_detail(old, "Lan asked\n- Make the report"), old);
+        assert_eq!(merge_detail(old, "Priya asked\n- Make the report"), old);
         assert_eq!(merge_detail(old, "  "), old);
         // capped to what the model is shown
         let long = format!("x\n- {}", "y".repeat(3 * DETAIL_MAX));
@@ -1783,7 +1788,7 @@ mod tests {
             .unwrap();
         let g = s.pending_groups().unwrap().remove(0);
         let first = NewTask {
-            detail: "Lan asked\n- Make the report".into(),
+            detail: "Priya asked\n- Make the report".into(),
             ..task("Make the Nov report", None)
         };
         s.save_group_result(&g, &[first], &[]).unwrap();
@@ -1808,7 +1813,7 @@ mod tests {
             1
         );
         let t = &s.open_tasks().unwrap()[0];
-        assert_eq!(t.detail, "Lan asked\n- Make the report");
+        assert_eq!(t.detail, "Priya asked\n- Make the report");
         assert_eq!(t.source_message_ids.len(), 2);
     }
 
@@ -1819,7 +1824,7 @@ mod tests {
             .unwrap();
         let g = s.pending_groups().unwrap().remove(0);
         let first = NewTask {
-            detail: "Lan asked\n- Make the report".into(),
+            detail: "Priya asked\n- Make the report".into(),
             ..task("Make the Nov report", None)
         };
         s.save_group_result(&g, &[first], &[]).unwrap();
@@ -1828,19 +1833,19 @@ mod tests {
             .unwrap();
         let g2 = s.pending_groups().unwrap().remove(0);
         let a = NewTask {
-            detail: "Lan asked\n- Make the report\n- Add Q4".into(),
+            detail: "Priya asked\n- Make the report\n- Add Q4".into(),
             existing_task_id: Some(id),
             ..task("Make the Nov report", None)
         };
         let b = NewTask {
-            detail: "Lan asked\n- Make the report\n- Send PDF".into(),
+            detail: "Priya asked\n- Make the report\n- Send PDF".into(),
             existing_task_id: Some(id),
             ..task("Make the Nov report", None)
         };
         s.save_group_result(&g2, &[a, b], &[id]).unwrap();
         assert_eq!(
             s.open_tasks().unwrap()[0].detail,
-            "Lan asked\n- Make the report\n- Add Q4\n- Send PDF"
+            "Priya asked\n- Make the report\n- Add Q4\n- Send PDF"
         );
     }
 

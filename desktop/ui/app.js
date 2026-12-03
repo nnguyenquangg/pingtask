@@ -4,7 +4,7 @@
 
 const KNOWN = {
   'Slack': '#B79CFF', 'Google Chat': '#4ADE80', 'Teams': '#7AA7FF', 'Discord': '#8B93FF',
-  'Hplix': '#FFB067', 'Zalo': '#5FB0FF', 'WhatsApp': '#4ADE80', 'Telegram': '#7AC8FF'
+  'Zalo': '#5FB0FF', 'WhatsApp': '#4ADE80', 'Telegram': '#7AC8FF'
 };
 const PALETTE = ['#B79CFF', '#4ADE80', '#7AA7FF', '#FFB067', '#8B93FF', '#F59EBB', '#7DD3C0'];
 const COLUMNS = [

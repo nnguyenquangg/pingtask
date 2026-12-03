@@ -33,7 +33,7 @@ pub trait Source {
 }
 
 /// Known chat apps: read by default until the user chooses (`setup`), listed first, and named
-/// here. Browsers are included because web chats (Google Chat, Hplix, Teams web) notify
+/// here. Browsers are included because web chats (Google Chat, Teams web) notify
 /// through them.
 pub const CHAT_APPS: &[(&str, &str)] = &[
     ("com.tinyspeck.slackmacgap", "Slack"),
@@ -43,7 +43,6 @@ pub const CHAT_APPS: &[(&str, &str)] = &[
     ("com.fokusek.chatproforgooglechat", "Google Chat"),
     ("com.google.Chat", "Google Chat"),
     ("com.vng.zalo", "Zalo"),
-    ("com.hplix.app", "Hplix"),
     ("company.thebrowser.dia", "Browser (Dia)"),
     ("company.thebrowser.Browser", "Browser (Arc)"),
     ("com.google.Chrome", "Browser (Chrome)"),
@@ -60,19 +59,20 @@ pub fn app_name(app_id: &str) -> Option<&'static str> {
 }
 
 /// Name to show for any app: the known chat app name, else the last part of the bundle id
-/// (`com.example.Mail` → `Mail`). Bundle ids come from the OS store and any local app can
+/// (`com.example.Mail` → `Mail`), or the part before it when that last part is just `app`
+/// (`com.example.app` → `example`). Bundle ids come from the OS store and any local app can
 /// register one, so the result is sanitized like message text.
 pub fn display_name(app_id: &str) -> String {
-    match app_name(app_id) {
-        Some(name) => name.to_string(),
-        None => crate::sanitize(
-            app_id
-                .rsplit('.')
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(app_id),
-        ),
+    if let Some(name) = app_name(app_id) {
+        return name.to_string();
     }
+    let mut parts = app_id.rsplit('.').filter(|s| !s.is_empty());
+    let name = match (parts.next(), parts.next()) {
+        (Some(last), Some(before)) if last.eq_ignore_ascii_case("app") => before,
+        (Some(last), _) => last,
+        _ => app_id,
+    };
+    crate::sanitize(name)
 }
 
 /// The apps chosen when the user has not chosen: known chat apps that have notifications.
@@ -82,4 +82,18 @@ pub fn default_choice(detected: &[DetectedApp]) -> Vec<String> {
         .filter(|a| app_name(&a.app_id).is_some())
         .map(|a| a.app_id.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_name;
+
+    #[test]
+    fn unknown_apps_are_named_from_their_bundle_id() {
+        assert_eq!(display_name("com.example.Mail"), "Mail");
+        assert_eq!(display_name("com.example.app"), "example");
+        assert_eq!(display_name("com.example.App"), "example");
+        assert_eq!(display_name("app"), "app");
+        assert_eq!(display_name("com.tinyspeck.slackmacgap"), "Slack");
+    }
 }

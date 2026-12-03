@@ -328,7 +328,7 @@ TT-28  <span class="g">done</span>      teams     Send invoice details to financ
           <div class="app-list" id="onb-other"></div>
           <div class="field">
             <label for="onb-names">Your names and handles</label>
-            <input id="onb-names" value="Quang, @quangn" autocomplete="off">
+            <input id="onb-names" value="Alex, @alex" autocomplete="off">
             <small>A task is a message that concerns you: a DM, or a message that names or @-mentions you. Messages asking someone else, and group chatter, are skipped.</small>
           </div>
           <div class="onb-foot">
@@ -354,35 +354,35 @@ const APPS = {
   gchat:   { name: 'Google Chat', short: 'G', color: '#4ADE80' },
   teams:   { name: 'Teams',       short: 'T', color: '#7AA7FF' },
   discord: { name: 'Discord',     short: 'D', color: '#8B93FF' },
-  hplix:   { name: 'Hplix',       short: 'H', color: '#FFB067' }
+  hr:   { name: 'HR Portal',       short: 'H', color: '#FFB067' }
 };
 const TASKS = [
-  { id: 'TT-41', status: 'new', priority: 'urgent', title: 'Review PR #412 (checkout retry) before the release cut', due: 'Fri', soon: true, from: 'Minh T.',
-    detail: 'Minh needs your approval on the checkout retry PR before Friday 17:00. Asked in #release, followed up in a DM.',
-    msgs: [['slack', '#release', 'Minh T.', 'Tue 09:12', '@you can you review PR #412 before Fri? release cut is at 5pm'], ['slack', '#release', 'Minh T.', 'Tue 09:14', 'mostly the retry backoff in payments/client.ts'], ['slack', 'DM', 'Minh T.', 'Wed 16:40', 'ping on #412 🙏 still need your eyes']] },
-  { id: 'TT-40', status: 'new', priority: 'high', title: 'Send the staging DB size for the migration plan', due: 'today', soon: true, from: 'Lan P.',
-    detail: 'Lan needs the current staging database size to finish the migration estimate.',
-    msgs: [['gchat', 'Infra team', 'Lan P.', '10:03', 'what is the staging db size now? need it for the migration plan today']] },
-  { id: 'TT-39', status: 'new', priority: 'low', title: 'Reply about the Saturday demo time', due: '', from: 'Khoa',
-    detail: 'Khoa asked whether 10:00 Saturday works for the demo.',
-    msgs: [['discord', 'Weekend build', 'Khoa', 'Yesterday', 'sat 10am demo ok with u?']] },
-  { id: 'TT-37', status: 'todo', priority: 'medium', title: 'Prepare the sprint 14 demo notes', due: 'Mon', from: 'Anna R.',
-    detail: 'Anna asked for a short list of what will be shown in Monday’s client demo.',
-    msgs: [['teams', 'Client sync', 'Anna R.', 'Tue', 'Could you prepare the demo notes for sprint 14 by Monday?']] },
-  { id: 'TT-36', status: 'todo', priority: 'medium', title: 'Approve Huy’s leave request (Dec 22–24)', due: 'Dec 10', from: 'Hplix bot',
-    detail: 'Arrived from the Hplix app and the browser at the same second — kept once.',
-    msgs: [['hplix', '#leave-requests', 'Hplix bot', 'Tue', 'Huy requested leave Dec 22–24. Waiting for your approval.']] },
-  { id: 'TT-35', status: 'todo', priority: 'low', title: 'Share last week’s 429 counts per endpoint', due: '', from: 'Tuan',
-    detail: 'Tuan asked for the rate-limit numbers per endpoint.',
-    msgs: [['slack', 'DM', 'Tuan', 'Mon', 'can u share the 429 numbers per endpoint from last week?']] },
-  { id: 'TT-33', status: 'doing', priority: 'high', title: 'Write the post-mortem for the Nov 30 outage', due: 'Thu', soon: true, from: 'Bao N.',
-    detail: 'Bao asked you to own the post-mortem; Anna asked for it in the client channel too.',
-    msgs: [['slack', '#incidents', 'Bao N.', 'Mon', 'you own the PM for the queue outage, draft by Thu pls'], ['teams', 'Client sync', 'Anna R.', 'Tue', 'Client is asking for the outage report, can we share it Thu?']] },
-  { id: 'TT-31', status: 'doing', priority: 'medium', title: 'Give feedback on the onboarding mockups', due: '', from: 'Vy H.',
-    detail: 'Vy shared three onboarding screens and asked for comments.',
-    msgs: [['gchat', 'Design review', 'Vy H.', 'Mon', 'onboarding v2 mockups are in the doc, comments welcome']] },
-  { id: 'TT-28', status: 'done', priority: 'low', title: 'Send invoice details to finance', due: '', from: 'Anna R.',
-    detail: 'Done last week.', msgs: [['teams', 'Client sync', 'Anna R.', 'Nov 27', 'please send the invoice details to finance']] }
+  { id: 'TT-41', status: 'new', priority: 'urgent', title: 'Review PR #412 (checkout retry) before the release cut', due: 'Fri', soon: true, from: 'Maya C.',
+    detail: 'Maya needs your approval on the checkout retry PR before Friday 17:00. Asked in #release, followed up in a DM.',
+    msgs: [['slack', '#release', 'Maya C.', 'Tue 09:12', '@you can you review PR #412 before Fri? release cut is at 5pm'], ['slack', '#release', 'Maya C.', 'Tue 09:14', 'mostly the retry backoff in payments/client.ts'], ['slack', 'DM', 'Maya C.', 'Wed 16:40', 'ping on #412 🙏 still need your eyes']] },
+  { id: 'TT-40', status: 'new', priority: 'high', title: 'Send the staging DB size for the migration plan', due: 'today', soon: true, from: 'Priya N.',
+    detail: 'Priya needs the current staging database size to finish the migration estimate.',
+    msgs: [['gchat', 'Infra team', 'Priya N.', '10:03', 'what is the staging db size now? need it for the migration plan today']] },
+  { id: 'TT-39', status: 'new', priority: 'low', title: 'Reply about the Saturday demo time', due: '', from: 'Leo',
+    detail: 'Leo asked whether 10:00 Saturday works for the demo.',
+    msgs: [['discord', 'Weekend build', 'Leo', 'Yesterday', 'sat 10am demo ok with u?']] },
+  { id: 'TT-37', status: 'todo', priority: 'medium', title: 'Prepare the sprint 14 demo notes', due: 'Mon', from: 'Jordan K.',
+    detail: 'Jordan asked for a short list of what will be shown in Monday’s client demo.',
+    msgs: [['teams', 'Client sync', 'Jordan K.', 'Tue', 'Could you prepare the demo notes for sprint 14 by Monday?']] },
+  { id: 'TT-36', status: 'todo', priority: 'medium', title: 'Approve Sam’s leave request (Dec 22–24)', due: 'Dec 10', from: 'HR bot',
+    detail: 'Arrived from the HR app and the browser at the same second — kept once.',
+    msgs: [['hr', '#leave-requests', 'HR bot', 'Tue', 'Sam requested leave Dec 22–24. Waiting for your approval.']] },
+  { id: 'TT-35', status: 'todo', priority: 'low', title: 'Share last week’s 429 counts per endpoint', due: '', from: 'Chris',
+    detail: 'Chris asked for the rate-limit numbers per endpoint.',
+    msgs: [['slack', 'DM', 'Chris', 'Mon', 'can u share the 429 numbers per endpoint from last week?']] },
+  { id: 'TT-33', status: 'doing', priority: 'high', title: 'Write the post-mortem for the Nov 30 outage', due: 'Thu', soon: true, from: 'Dana W.',
+    detail: 'Dana asked you to own the post-mortem; Jordan asked for it in the client channel too.',
+    msgs: [['slack', '#incidents', 'Dana W.', 'Mon', 'you own the PM for the queue outage, draft by Thu pls'], ['teams', 'Client sync', 'Jordan K.', 'Tue', 'Client is asking for the outage report, can we share it Thu?']] },
+  { id: 'TT-31', status: 'doing', priority: 'medium', title: 'Give feedback on the onboarding mockups', due: '', from: 'Robin L.',
+    detail: 'Robin shared three onboarding screens and asked for comments.',
+    msgs: [['gchat', 'Design review', 'Robin L.', 'Mon', 'onboarding v2 mockups are in the doc, comments welcome']] },
+  { id: 'TT-28', status: 'done', priority: 'low', title: 'Send invoice details to finance', due: '', from: 'Jordan K.',
+    detail: 'Done last week.', msgs: [['teams', 'Client sync', 'Jordan K.', 'Nov 27', 'please send the invoice details to finance']] }
 ];
 const COLUMNS = [
   ['new', 'New from AI', 'var(--orange)', 'needsYou'],
@@ -489,7 +489,7 @@ function renderTree() {
 }
 
 function renderAppsTable() {
-  const rows = [['slack', 49, 11, 10], ['gchat', 64, 18, 9], ['hplix', 18, 9, 6], ['teams', 14, 3, 5], ['discord', 6, 2, 1]];
+  const rows = [['slack', 49, 11, 10], ['gchat', 64, 18, 9], ['hr', 18, 9, 6], ['teams', 14, 3, 5], ['discord', 6, 2, 1]];
   document.getElementById('apps-table').replaceChildren(...rows.map(([k, m, th, tk]) =>
     h('tr', {}, h('th', { scope: 'row' }, h('span', { style: 'display:inline-flex;align-items:center;gap:8px' }, sq(k), APPS[k].name)),
       h('td', { class: 'mono' }, String(m)), h('td', { class: 'mono' }, String(th)), h('td', { class: 'mono' }, String(tk)),
@@ -511,9 +511,9 @@ document.getElementById('collect').addEventListener('click', (e) => {
 });
 // Apps as `pingtask apps` lists them on a real Mac (sample counts).
 const DETECTED = [
-  ['company.thebrowser.dia', 'Browser (Dia)', 100, true, 'Google Chat, Hplix web'],
+  ['company.thebrowser.dia', 'Browser (Dia)', 100, true, 'Google Chat, HR web'],
   ['com.tinyspeck.slackmacgap', 'Slack', 39, true],
-  ['com.hplix.app', 'Hplix', 20, true],
+  ['com.example.chat', 'HR Portal', 20, true],
   ['com.microsoft.teams2', 'Teams', 14, true],
   ['com.hnc.discord', 'Discord', 3, true],
   ['dev.warp.warp-stable', 'Warp', 1, false],

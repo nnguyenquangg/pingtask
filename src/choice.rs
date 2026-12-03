@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn setup_saves_picked_apps_and_names() {
         let (_d, mut s) = store();
-        let (r, out) = run_setup(&mut s, "1 4\nQuang, @quangn\n");
+        let (r, out) = run_setup(&mut s, "1 4\nAlex, @alex\n");
         r.unwrap();
         assert_eq!(
             s.chosen_apps().unwrap(),
@@ -319,14 +319,14 @@ mod tests {
                 "com.apple.passwords".to_string()
             ])
         );
-        assert_eq!(s.user_names().unwrap(), vec!["Quang", "@quangn"]);
+        assert_eq!(s.user_names().unwrap(), vec!["Alex", "@alex"]);
         assert!(out.contains("passwords is not a chat app"), "{out}");
     }
 
     #[test]
     fn setup_enter_keeps_and_dash_clears() {
         let (_d, mut s) = store();
-        run_setup(&mut s, "\nQuang\n").0.unwrap();
+        run_setup(&mut s, "\nAlex\n").0.unwrap();
         assert_eq!(s.chosen_apps().unwrap().unwrap().len(), 3);
         run_setup(&mut s, "\n-\n").0.unwrap();
         assert!(s.user_names().unwrap().is_empty());

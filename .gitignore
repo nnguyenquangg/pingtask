@@ -1,3 +1,5 @@
 /target
 *.db
 /desktop/gen
+.DS_Store
+/verify-screenshots

@@ -2,7 +2,7 @@
 name = "task-tracker"
 version = "0.1.0"
 edition = "2024"
-description = "Pingtask: turns your chat notifications into a task board with AI, locally on your Mac"
+description = "Pingtask: turns the chat notifications on your Mac into a task board, using the Claude Code or Codex CLI you already have"
 license = "MIT"
 repository = "https://github.com/nnguyenquangg/pingtask"
 homepage = "https://github.com/nnguyenquangg/pingtask"

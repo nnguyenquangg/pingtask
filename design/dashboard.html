@@ -3,9 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Task Tracker — design (sample data)</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<title>Pingtask — design (sample data)</title>
 <style>
   :root {
     --font: Geist, -apple-system, system-ui, sans-serif;
@@ -211,7 +209,7 @@
       <div class="lights" aria-hidden="true"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
       <div class="tab">
         <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#FF8A3D" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>
-        <div><b>Task Tracker</b><small>macOS notifications → Claude</small></div>
+        <div><b>Pingtask</b><small>macOS notifications → Claude</small></div>
       </div>
       <div class="tb-right">
         <button type="button" class="icon-btn" aria-label="Notifications, 3 new tasks">
@@ -299,10 +297,10 @@
         </div>
         <div class="term">
           <div class="term-h"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i><span style="margin:0 auto">zsh — same thing from the CLI</span></div>
-<pre><span class="p">❯</span> <span class="w">task-tracker run</span>
+<pre><span class="p">❯</span> <span class="w">pingtask run</span>
 collected <span class="w">7</span> new notifications (2 duplicates dropped)
 analyzed <span class="w">4</span> threads with claude → <span class="g">+3 tasks</span>, 1 merged into TT-41
-<span class="p">❯</span> <span class="w">task-tracker tasks</span>
+<span class="p">❯</span> <span class="w">pingtask tasks</span>
 TT-41  <span class="p">needsYou</span>  slack     Review PR #412 before the release cut
 TT-40  <span class="p">needsYou</span>  gchat     Send the staging DB size
 TT-33  working   slack     Write the post-mortem for the Nov 30 outage
@@ -322,7 +320,7 @@ TT-28  <span class="g">done</span>      teams     Send invoice details to financ
           <div class="onb-step">step 1 of 1 · first open</div>
           <div style="display:flex;flex-direction:column;gap:8px">
             <h2 id="onb-title">Connect your apps <span>— pick whose notifications to read</span></h2>
-            <p>These apps have shown notifications on this Mac. Task Tracker reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
+            <p>These apps have shown notifications on this Mac. Pingtask reads only the ones you turn on, only from the notification store, and never sends anything to them.</p>
           </div>
           <div class="group-h">Chat apps</div>
           <div class="app-list" id="onb-chat"></div>
@@ -511,7 +509,7 @@ document.getElementById('collect').addEventListener('click', (e) => {
   const b = e.currentTarget, label = b.querySelector('span'); b.disabled = true; label.textContent = 'Collecting…';
   setTimeout(() => { b.disabled = false; label.textContent = 'Collect now'; }, 1200);
 });
-// Apps as `task-tracker apps` lists them on a real Mac (sample counts).
+// Apps as `pingtask apps` lists them on a real Mac (sample counts).
 const DETECTED = [
   ['company.thebrowser.dia', 'Browser (Dia)', 100, true, 'Google Chat, Hplix web'],
   ['com.tinyspeck.slackmacgap', 'Slack', 39, true],

@@ -14,6 +14,9 @@ const COLUMNS = [
   ['done', 'Done', 'var(--green)', 'done']
 ];
 const PRIO = { high: 'p1', medium: 'p2', low: 'p3' };
+const prio = (p) => (Object.hasOwn(PRIO, p) ? PRIO[p] : 'p2');
+// A status outside the board's columns (an old or hand-edited row) is shown as todo.
+const colOf = (t) => (COLUMNS.some(([k]) => k === t.status) ? t.status : 'todo');
 const state = { tasks: [], app: null, selected: null, chosen: true, connect: null };
 
 const h = (tag, attrs = {}, ...kids) => {
@@ -81,7 +84,7 @@ function renderFilters() {
 function card(t) {
   const due = dueInfo(t.due);
   const el = h('button', { type: 'button', class: 'card', draggable: 'true', 'data-task': String(t.id), 'aria-pressed': String(state.selected === t.id), onclick: () => { state.selected = t.id; render(); } },
-    h('div', { class: 'r1' }, h('span', {}, tid(t)), h('span', { style: t.priority === 'high' ? 'color:var(--orange)' : '' }, PRIO[t.priority] || 'p2'), h('span', { class: 'st' }, stateTag(t.status))),
+    h('div', { class: 'r1' }, h('span', {}, tid(t)), h('span', { style: t.priority === 'high' ? 'color:var(--orange)' : '' }, prio(t.priority)), h('span', { class: 'st' }, stateTag(t.status))),
     h('div', { class: 't' }, t.title),
     h('div', { class: 'r3' },
       appsOf(t).map(sq),
@@ -95,13 +98,15 @@ function card(t) {
 async function setStatus(id, status) {
   try {
     await api('set_status', { id, status });
+  } catch (e) { toast(`could not change the status: ${e}`, true); return; }
+  try {
     await loadBoard();
-  } catch (e) { toast(`could not change the status: ${e}`, true); }
+  } catch (e) { toast(`status saved, but the board could not reload: ${e}`, true); }
 }
 
 function renderBoard() {
   document.getElementById('board').replaceChildren(...COLUMNS.map(([key, name, color]) => {
-    const list = shown().filter((t) => t.status === key);
+    const list = shown().filter((t) => colOf(t) === key);
     const c = h('section', { class: 'col', 'aria-label': name, 'data-col': key },
       h('div', { class: 'col-head' }, dot(color, key !== 'todo'), h('h2', {}, name), h('span', { class: 'n' }, String(list.length))),
       list.length ? list.map(card) : h('div', { class: 'empty' }, 'nothing here'));
@@ -132,13 +137,13 @@ function renderDetail() {
     h('div', { class: 'd-scroll' },
       h('h2', { class: 'd-title' }, t.title),
       h('dl', { class: 'props' },
-        h('dt', {}, 'status'), h('dd', {}, COLUMNS.map(([k, n]) => h('button', { type: 'button', class: 'pill', 'data-status': k, 'aria-pressed': String(t.status === k), onclick: () => { if (t.status !== k) setStatus(t.id, k); } }, n.toLowerCase()))),
-        h('dt', {}, 'priority'), h('dd', { class: 'mono', style: t.priority === 'high' ? 'color:var(--orange)' : '' }, `${PRIO[t.priority] || 'p2'} · ${t.priority}`),
+        h('dt', {}, 'status'), h('dd', {}, COLUMNS.map(([k, n]) => h('button', { type: 'button', class: 'pill', 'data-status': k, 'aria-pressed': String(colOf(t) === k), onclick: () => { if (t.status !== k) setStatus(t.id, k); } }, n.toLowerCase()))),
+        h('dt', {}, 'priority'), h('dd', { class: 'mono', style: t.priority === 'high' ? 'color:var(--orange)' : '' }, `${prio(t.priority)} · ${t.priority}`),
         h('dt', {}, 'channel'), h('dd', {}, `${t.app_name} · ${t.channel}`),
         h('dt', {}, 'due'), h('dd', { class: 'mono', style: due && due.soon ? 'color:var(--orange)' : 'color:var(--text-3)' }, due ? `${due.text} · ${t.due}` : 'none')),
       h('div', { class: 'ai' },
         h('div', { class: 'h' }, svg('<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>', 12), 'AI extracted'),
-        t.detail ? h('div', { style: 'color:var(--text-2);line-height:1.55' }, t.detail) : null,
+        t.detail ? h('div', { class: 'ai-text', style: 'color:var(--text-2);line-height:1.55' }, t.detail) : null,
         h('code', {}, `from ${t.messages.length} message${t.messages.length === 1 ? '' : 's'} · ${chans} conversation${chans === 1 ? '' : 's'}`)),
       h('div', { class: 'worked' }, h('span', {}, 'Messages'), h('span', { class: 'line' })),
       t.messages.length ? t.messages.map((m) => h('div', { class: 'msg' },

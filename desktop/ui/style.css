@@ -205,3 +205,7 @@ html, body { height: 100%; overflow: hidden; }
 .switch.off { background: var(--line-2); } .switch.off::after { left: 2px; }
 .bubble, .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .d-empty { padding: 40px 16px; text-align: center; color: var(--text-3); font: 12px var(--mono); }
+.d-top .ignore { margin-left: auto; height: 22px; }
+.toast-act { margin-left: 8px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--pane); color: var(--orange); font: inherit; cursor: pointer; }
+.ign-toggle { margin-left: 8px; height: 22px; }
+.board.five { grid-template-columns: repeat(5, minmax(190px, 1fr)); min-width: 1000px; }

@@ -14,10 +14,14 @@ use crate::store::{AppStats, Message, Store, Task};
 
 /// Done tasks shown on the board (most recently created first).
 pub const DONE_ON_BOARD: usize = 50;
+/// Ignored tasks the board can list (most recently created first).
+pub const IGNORED_ON_BOARD: usize = 50;
 
 #[derive(Debug, Serialize)]
 pub struct Board {
     pub tasks: Vec<BoardTask>,
+    /// The most recently created ignored tasks, listed on request so one can be restored.
+    pub ignored: Vec<BoardTask>,
     /// False until the user chose which apps to read (the app then opens on "Connect apps").
     pub chosen: bool,
 }
@@ -32,20 +36,22 @@ pub struct BoardTask {
 
 pub fn board(db: &Path) -> Result<Board> {
     let store = Store::open(db)?;
-    let tasks = store
-        .board_tasks(DONE_ON_BOARD)?
-        .into_iter()
-        .map(|task| {
-            let messages = store
-                .messages_by_ids(&task.source_message_ids)?
-                .into_iter()
-                .map(clean_message)
-                .collect();
-            Ok(BoardTask { task, messages })
-        })
-        .collect::<Result<_>>()?;
+    let with_messages = |tasks: Vec<Task>| {
+        tasks
+            .into_iter()
+            .map(|task| {
+                let messages = store
+                    .messages_by_ids(&task.source_message_ids)?
+                    .into_iter()
+                    .map(clean_message)
+                    .collect();
+                Ok(BoardTask { task, messages })
+            })
+            .collect::<Result<Vec<_>>>()
+    };
     Ok(Board {
-        tasks,
+        tasks: with_messages(store.board_tasks(DONE_ON_BOARD)?)?,
+        ignored: with_messages(store.ignored_tasks(IGNORED_ON_BOARD)?)?,
         chosen: store.chosen_apps()?.is_some(),
     })
 }

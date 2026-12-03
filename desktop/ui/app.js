@@ -13,11 +13,13 @@ const COLUMNS = [
   ['doing', 'In progress', 'var(--violet)', 'working'],
   ['done', 'Done', 'var(--green)', 'done']
 ];
+const IGNORED = ['ignored', 'Ignored', 'var(--text-3)', 'ignored'];
 const PRIO = { high: 'p1', medium: 'p2', low: 'p3' };
 const prio = (p) => (Object.hasOwn(PRIO, p) ? PRIO[p] : 'p2');
 // A status outside the board's columns (an old or hand-edited row) is shown as todo.
-const colOf = (t) => (COLUMNS.some(([k]) => k === t.status) ? t.status : 'todo');
-const state = { tasks: [], app: null, selected: null, chosen: true, connect: null };
+const colOf = (t) => (t.status === 'ignored' || COLUMNS.some(([k]) => k === t.status) ? t.status : 'todo');
+const state = { tasks: [], ignored: [], showIgnored: false, app: null, selected: null, chosen: true, connect: null };
+const byId = (id) => state.tasks.find((x) => x.id === id) || state.ignored.find((x) => x.id === id);
 
 const h = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -41,7 +43,7 @@ const colorOf = (name) => {
   return PALETTE[x % PALETTE.length];
 };
 const sq = (name) => h('span', { class: 'sq', style: `color:${colorOf(name)}`, title: name }, [...name][0] || '?');
-const col = (s) => COLUMNS.find((c) => c[0] === s) || COLUMNS[1];
+const col = (s) => [...COLUMNS, IGNORED].find((c) => c[0] === s) || COLUMNS[1];
 const stateTag = (s) => { const c = col(s); return h('span', { class: 'state', style: `color:${c[2]}` }, dot(c[2], s !== 'todo'), c[3]); };
 const appsOf = (t) => [...new Set([t.app_name, ...t.messages.map((m) => m.app_name)])];
 const open = () => state.tasks.filter((t) => t.status !== 'done');
@@ -68,9 +70,10 @@ function when(unix) {
 }
 
 let toastTimer;
-function toast(text, bad = false) {
+function toast(text, bad = false, action = null) {
   const t = document.getElementById('toast');
   t.textContent = text; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
+  if (action) t.append(' ', h('button', { type: 'button', class: 'toast-act', onclick: () => { t.hidden = true; action.run(); } }, action.label));
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 9000 : 5000);
 }
 
@@ -78,7 +81,8 @@ function renderFilters() {
   document.getElementById('filters').replaceChildren(...allApps().map((name) =>
     h('button', { type: 'button', class: 'pill', 'aria-pressed': String(state.app === name), onclick: () => { state.app = state.app === name ? null : name; render(); } },
       dot(colorOf(name), true), slug(name))));
-  document.getElementById('shown-count').textContent = `${shown().filter((t) => t.status !== 'done').length} open`;
+  document.getElementById('shown-count').replaceChildren(...[`${shown().filter((t) => t.status !== 'done').length} open`,
+    state.ignored.length ? h('button', { type: 'button', class: 'pill ign-toggle', 'data-action': 'show-ignored', 'aria-pressed': String(state.showIgnored), title: 'Show the tasks you ignored', onclick: () => { state.showIgnored = !state.showIgnored; render(); } }, `ignored ${state.ignored.length}`) : null].filter(Boolean));
 }
 
 function card(t) {
@@ -104,9 +108,23 @@ async function setStatus(id, status) {
   } catch (e) { toast(`status saved, but the board could not reload: ${e}`, true); }
 }
 
+// Hides the task (status `ignored`); the toast's Undo puts the previous status back.
+async function ignore(t) {
+  const before = t.status;
+  try {
+    await api('set_status', { id: t.id, status: 'ignored' });
+  } catch (e) { toast(`could not ignore the task: ${e}`, true); return; }
+  try {
+    await loadBoard();
+  } catch (e) { toast(`task hidden, but the board could not reload: ${e}`, true); return; }
+  toast(`hidden: ${t.title}`, false, { label: 'Undo', run: () => setStatus(t.id, before) });
+}
+
 function renderBoard() {
-  document.getElementById('board').replaceChildren(...COLUMNS.map(([key, name, color]) => {
-    const list = shown().filter((t) => colOf(t) === key);
+  const cols = state.showIgnored ? [...COLUMNS, IGNORED] : COLUMNS;
+  document.getElementById('board').classList.toggle('five', cols.length === 5);
+  document.getElementById('board').replaceChildren(...cols.map(([key, name, color]) => {
+    const list = (key === 'ignored' ? state.ignored : shown()).filter((t) => colOf(t) === key && (!state.app || appsOf(t).includes(state.app)));
     const c = h('section', { class: 'col', 'aria-label': name, 'data-col': key },
       h('div', { class: 'col-head' }, dot(color, key !== 'todo'), h('h2', {}, name), h('span', { class: 'n' }, String(list.length))),
       list.length ? list.map(card) : h('div', { class: 'empty' }, 'nothing here'));
@@ -115,7 +133,7 @@ function renderBoard() {
     c.addEventListener('drop', (e) => {
       e.preventDefault(); c.classList.remove('drop');
       const id = Number(e.dataTransfer.getData('text/plain'));
-      const t = state.tasks.find((x) => x.id === id);
+      const t = byId(id);
       if (t && t.status !== key) setStatus(id, key);
     });
     return c;
@@ -124,7 +142,7 @@ function renderBoard() {
 
 function renderDetail() {
   const pane = document.getElementById('detail');
-  const t = state.tasks.find((x) => x.id === state.selected);
+  const t = byId(state.selected);
   if (!t) {
     pane.replaceChildren(h('div', { class: 'd-top' }, h('span', {}, 'Detail')),
       h('div', { class: 'd-empty' }, state.tasks.length ? 'select a task' : 'no tasks yet — Collect now, then Analyze'));
@@ -133,7 +151,10 @@ function renderDetail() {
   const due = dueInfo(t.due);
   const chans = new Set(t.messages.map((m) => m.app_name + '\u0000' + m.subtitle + '\u0000' + m.title)).size;
   pane.replaceChildren(
-    h('div', { class: 'd-top' }, h('span', { class: 'mono' }, tid(t)), h('span', {}, '/'), h('span', { style: 'color:var(--text)' }, 'Detail')),
+    h('div', { class: 'd-top' }, h('span', { class: 'mono' }, tid(t)), h('span', {}, '/'), h('span', { style: 'color:var(--text)' }, 'Detail'),
+      t.status === 'ignored'
+        ? h('button', { type: 'button', class: 'pill ignore', 'data-action': 'restore', title: 'Put this task back on the board', onclick: () => setStatus(t.id, 'new') }, 'restore')
+        : h('button', { type: 'button', class: 'pill ignore', 'data-action': 'ignore', title: 'Not for me: hide this task', onclick: () => ignore(t) }, 'ignore')),
     h('div', { class: 'd-scroll' },
       h('h2', { class: 'd-title' }, t.title),
       h('dl', { class: 'props' },
@@ -179,8 +200,9 @@ function render() { renderFilters(); renderBoard(); renderDetail(); renderTree()
 
 async function loadBoard() {
   const b = await api('load_board');
-  state.tasks = b.tasks; state.chosen = b.chosen;
-  if (!state.tasks.some((t) => t.id === state.selected)) state.selected = (open()[0] || state.tasks[0] || {}).id ?? null;
+  state.tasks = b.tasks; state.ignored = b.ignored || []; state.chosen = b.chosen;
+  if (!state.ignored.length) state.showIgnored = false;
+  if (!state.tasks.some((t) => t.id === state.selected) && !(state.showIgnored && state.ignored.some((t) => t.id === state.selected))) state.selected = (open()[0] || state.tasks[0] || {}).id ?? null;
   render();
   return b;
 }

@@ -398,16 +398,17 @@ impl Store {
 
     /// The open tasks the model sees for a thread: that thread's newest 100, plus the `limit`
     /// most recent of every thread (so a follow-up from another app can join one), newest
-    /// first.
+    /// first. Ignored tasks are included (a follow-up joins them instead of coming back as a new
+    /// task) but only fill the places real open tasks leave.
     pub fn open_tasks_for_prompt(&self, group_key: &str, limit: usize) -> Result<Vec<OpenTaskRef>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, detail, app_name, channel FROM tasks
              WHERE id IN (
                SELECT id FROM tasks WHERE status != 'done' AND group_key = ?2
-               ORDER BY created_at DESC, id DESC LIMIT ?3)
+               ORDER BY status = 'ignored', created_at DESC, id DESC LIMIT ?3)
              OR id IN (
                SELECT id FROM tasks WHERE status != 'done'
-               ORDER BY created_at DESC, id DESC LIMIT ?1)
+               ORDER BY status = 'ignored', created_at DESC, id DESC LIMIT ?1)
              ORDER BY created_at DESC, id DESC",
         )?;
         let rows = stmt
@@ -682,17 +683,28 @@ impl Store {
         Ok(out)
     }
 
-    /// Open tasks (not done), newest first.
+    /// Open tasks (not done, not ignored), newest first.
     pub fn open_tasks(&self) -> Result<Vec<Task>> {
-        self.tasks_where("status != 'done'", None)
+        self.tasks_where("status NOT IN ('done', 'ignored')", None)
     }
 
-    /// Open tasks plus the `done_limit` most recently created done ones, newest first.
+    /// Open tasks (not ignored) plus the `done_limit` most recently created done ones, newest
+    /// first.
     pub fn board_tasks(&self, done_limit: usize) -> Result<Vec<Task>> {
         self.tasks_where(
-            "status != 'done' OR id IN (SELECT id FROM tasks WHERE status = 'done'
+            "status NOT IN ('done', 'ignored') OR id IN (SELECT id FROM tasks WHERE status = 'done'
                ORDER BY created_at DESC, id DESC LIMIT ?1)",
             Some(done_limit),
+        )
+    }
+
+    /// The `limit` most recently created ignored tasks, newest first (the board lists them on
+    /// request so one can be restored).
+    pub fn ignored_tasks(&self, limit: usize) -> Result<Vec<Task>> {
+        self.tasks_where(
+            "id IN (SELECT id FROM tasks WHERE status = 'ignored'
+               ORDER BY created_at DESC, id DESC LIMIT ?1)",
+            Some(limit),
         )
     }
 
@@ -770,7 +782,7 @@ impl Store {
     pub fn app_stats(&self) -> Result<Vec<AppStats>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.app_id, MAX(m.app_name), COUNT(*), COUNT(DISTINCT m.group_key),
-                    (SELECT COUNT(*) FROM tasks t WHERE t.status != 'done' AND t.group_key IN
+                    (SELECT COUNT(*) FROM tasks t WHERE t.status NOT IN ('done', 'ignored') AND t.group_key IN
                        (SELECT group_key FROM messages WHERE app_id = m.app_id))
              FROM messages m WHERE m.duplicate_of IS NULL
              GROUP BY m.app_id ORDER BY COUNT(*) DESC, m.app_id",
@@ -791,7 +803,9 @@ impl Store {
 }
 
 /// The statuses a task can have, in board order. New tasks from the analyzer are `new`.
-pub const TASK_STATUSES: [&str; 4] = ["new", "todo", "doing", "done"];
+/// `ignored` tasks are hidden everywhere but stay in the model's open-task list, so a later
+/// message about the same job joins the ignored task instead of coming back as a new one.
+pub const TASK_STATUSES: [&str; 5] = ["new", "todo", "doing", "done", "ignored"];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AppStats {
@@ -817,7 +831,8 @@ struct Attached {
 }
 
 /// Adds message ids to an open task's sources. `None` when the task is gone, done, or its
-/// stored ids do not parse (they are left alone rather than overwritten).
+/// stored ids do not parse (they are left alone rather than overwritten). An ignored task takes
+/// the message and stays ignored.
 ///
 /// `detail` is the model's rewrite of the description with the new parts in it. It is used
 /// only for a task of the same thread (`group_key`): a message elsewhere cannot rewrite
@@ -1730,6 +1745,79 @@ mod tests {
         assert_eq!(
             s.open_tasks().unwrap()[0].detail,
             "Lan asked\n- Make the report\n- Add Q4\n- Send PDF"
+        );
+    }
+
+    #[test]
+    fn an_ignored_task_is_hidden_and_its_follow_ups_stay_with_it() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("a", "T1", "book the room", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Book the room", None)], &[])
+            .unwrap();
+        let id = s.open_tasks().unwrap()[0].id;
+        assert!(s.set_task_status(id, "ignored").unwrap());
+        assert!(s.open_tasks().unwrap().is_empty());
+        assert!(s.board_tasks(50).unwrap().is_empty());
+        assert_eq!(s.app_stats().unwrap()[0].open_tasks, 0);
+        // still offered to the model, and a follow-up attaches without un-hiding it
+        let shown: Vec<i64> = s
+            .open_tasks_for_prompt(&g.key, 30)
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(shown, vec![id]);
+        s.insert_notifications(&[note("b", "T1", "did you book it?", 2)])
+            .unwrap();
+        let g2 = s.pending_groups().unwrap().remove(0);
+        let follow = NewTask {
+            existing_task_id: Some(id),
+            ..task("Book the room", None)
+        };
+        assert_eq!(
+            s.save_group_result(&g2, &[follow], &shown)
+                .unwrap()
+                .attached,
+            1
+        );
+        assert!(s.board_tasks(50).unwrap().is_empty());
+        // undo puts it back
+        assert!(s.set_task_status(id, "new").unwrap());
+        assert_eq!(s.board_tasks(50).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ignored_tasks_never_crowd_open_ones_out_of_the_prompt() {
+        let (_d, mut s) = store();
+        s.insert_notifications(&[note("old", "OLD", "review PR 1", 1)])
+            .unwrap();
+        let g = s.pending_groups().unwrap().remove(0);
+        s.save_group_result(&g, &[task("Old open task", None)], &[])
+            .unwrap();
+        for i in 0..(OPEN_TASKS_IN_PROMPT + 5) {
+            s.insert_notifications(&[note(&format!("n{i}"), &format!("T{i}"), "x", 10 + i as i64)])
+                .unwrap();
+            let g = s.pending_groups().unwrap().remove(0);
+            s.save_group_result(&g, &[task(&format!("Noise {i}"), None)], &[])
+                .unwrap();
+        }
+        for t in s.open_tasks().unwrap() {
+            if t.title.starts_with("Noise") {
+                s.set_task_status(t.id, "ignored").unwrap();
+            }
+        }
+        let shown = s
+            .open_tasks_for_prompt("nope", OPEN_TASKS_IN_PROMPT)
+            .unwrap();
+        assert_eq!(shown.len(), OPEN_TASKS_IN_PROMPT);
+        assert!(shown.iter().any(|t| t.title == "Old open task"));
+        let ignored = s.ignored_tasks(50).unwrap();
+        assert_eq!(ignored.len(), OPEN_TASKS_IN_PROMPT + 5);
+        assert_eq!(
+            ignored[0].title,
+            format!("Noise {}", OPEN_TASKS_IN_PROMPT + 4)
         );
     }
 }

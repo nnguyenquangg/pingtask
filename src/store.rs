@@ -147,8 +147,9 @@ impl Store {
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        enable_wal(&conn)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "
              CREATE TABLE IF NOT EXISTS messages (
                id INTEGER PRIMARY KEY,
                uid TEXT NOT NULL UNIQUE,
@@ -387,7 +388,7 @@ impl Store {
         Ok(groups)
     }
 
-    /// The open tasks the model sees for a thread: all of that thread's, plus the `limit`
+    /// The open tasks the model sees for a thread: that thread's newest 100, plus the `limit`
     /// most recent of every thread (so a follow-up from another app can join one), newest
     /// first.
     pub fn open_tasks_for_prompt(&self, group_key: &str, limit: usize) -> Result<Vec<OpenTaskRef>> {
@@ -713,6 +714,35 @@ fn attach(conn: &Connection, task_id: i64, ids: &[i64]) -> Result<Option<Attache
         )?;
     }
     Ok(Some(Attached { title, changed }))
+}
+
+/// Switches the store to WAL (readers never block the writer). The switch needs the file to
+/// itself and SQLite answers "locked" at once instead of waiting `busy_timeout`, so when
+/// several processes open a store for the first time (`watch` and `run` together) it is
+/// retried for up to 5 s. A store already in WAL skips it.
+fn enable_wal(conn: &Connection) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let result = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .and_then(|mode| {
+                if mode.eq_ignore_ascii_case("wal") {
+                    Ok(mode)
+                } else {
+                    conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+                }
+            });
+        match result {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e).context("switching the store to WAL"),
+        }
+    }
 }
 
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {
